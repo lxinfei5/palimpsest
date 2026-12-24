@@ -4,7 +4,7 @@
 
 [![Python Version](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green.svg)](./LICENSE)
-[![Tests](https://img.shields.io/badge/tests-passing-brightgreen.svg)]()
+[![CI](https://github.com/lxinfei5/palimpsest/actions/workflows/ci.yml/badge.svg)](https://github.com/lxinfei5/palimpsest/actions/workflows/ci.yml)
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-lxinfei5.win%2Fpalimpsest-8A2BE2.svg?logo=cloudflare)](https://lxinfei5.win/palimpsest/)
 
 ---
@@ -118,14 +118,14 @@ palimpsest gui
 
 ### 3. 创建你的第一本书
 
-只需两步即可建立属于你自己的小说工程：
+只需两步即可建立并入库属于你自己的小说工程：
 
 ```bash
 # 1. 初始化新书工程
 palimpsest new my-book --title "我的第一本小说"
 
-# 2. 将你拥有版权的原始素材（txt 或 md 格式）放入 raw 目录
-cp /path/to/your/raw.txt books/my-book/01_sources/raw/
+# 2. 用确定性 CLI 清洗规范化本地原稿（自动拷贝至 raw、分章规范化、初始化 original，永不覆盖已有原稿）
+palimpsest ingest my-book /path/to/your/raw.txt
 ```
 
 ### 4. 唤起 Coding Agent 协作
@@ -133,10 +133,10 @@ cp /path/to/your/raw.txt books/my-book/01_sources/raw/
 在你的 Agent 界面（如 Claude Code / Cursor / Windsurf / Antigravity）中，直接向 Agent 发送指令：
 
 ```text
-请阅读 AGENTS.md，对 books/my-book 执行 ingest，随后进行 parse-characters 与 parse-world。
+请阅读 AGENTS.md，对 books/my-book 执行 parse-characters 与 parse-world，并运行 palimpsest validate my-book --sync-index 与 palimpsest check my-book。
 ```
 
-Agent 会自动按照 [AGENTS.md](./AGENTS.md) 的任务契约完成原始材料的清洗规范化、抽取 S/A/B 级角色卡（附带原文证据引用）、梳理势力与世界观规则，并生成会话日志。
+Agent 会自动按照 [AGENTS.md](./AGENTS.md) 的任务契约抽取 S/A/B 级角色卡（附带原文证据引用）、梳理势力与世界观规则，并生成会话日志。
 
 ---
 
@@ -150,15 +150,17 @@ Agent 会自动按照 [AGENTS.md](./AGENTS.md) 的任务契约完成原始材料
 
 | 模块 | 核心职责 |
 |---|---|
-| [`cli.py`](./src/palimpsest/cli.py) | 统一的 Click 命令行入口与参数解析。 |
-| [`books.py`](./src/palimpsest/books.py) & [`paths.py`](./src/palimpsest/paths.py) | 书籍发现、模板脚手架生成、规范路径计算。 |
-| [`validate.py`](./src/palimpsest/validate.py) | 基于 YAML Schema 对 `00`–`09` 各目录结构和元数据的静态合规性校验。 |
-| [`quality.py`](./src/palimpsest/quality.py) | 续写与改写的质量门禁（强制要求 `front matter` 标识、字数偏差预警、审计日志匹配）。 |
-| [`check.py`](./src/palimpsest/check.py) | 文本一致性检测器（实体出现频次、别名识别、未闭合伏笔告警）。 |
-| [`context.py`](./src/palimpsest/context.py) | 动态上下文组装器（严格按照 Prompt -> Brief -> 角色卡/状态 -> 规则 -> 近文 优先级裁剪拼接）。 |
-| [`export/`](./src/palimpsest/export/) | 衍生导出模块（`epub.py` 生成标准电子书，`st.py` 导出 SillyTavern 世界书）。 |
-| [`reader/`](./src/palimpsest/reader/) | 基于标准库的轻量只读 HTTP 服务与前端界面。 |
-| [`plugins.py`](./src/palimpsest/plugins.py) | 钩子与插件扩展机制。 |
+| [`cli.py`](./src/palimpsest/cli.py) | 基于 Python 标准库 `argparse` 的命令行入口，显式注册全部内置子命令。 |
+| [`books.py`](./src/palimpsest/books.py) & [`paths.py`](./src/palimpsest/paths.py) | 书籍沙箱创建/发现、严格 `book-id` 路径安全校验与模板实例化。 |
+| [`chapters.py`](./src/palimpsest/chapters.py) & [`volumes.py`](./src/palimpsest/volumes.py) | 统一的 front matter 解析、章节 ID 归一化、分册与版本化原稿（`original/vNNN_...`）发现。 |
+| [`canon.py`](./src/palimpsest/canon.py) | `02_canon/` 单一真源读取、`_index.yaml` 单向派生同步与分册作用域 `03_continuity/` 加载。 |
+| [`ingest.py`](./src/palimpsest/ingest.py) | 确定性本地文本摄取（多编码清洗、自动分章、防覆写初始化原稿与元数据回写）。 |
+| [`validate.py`](./src/palimpsest/validate.py) | 目录结构、YAML 语法、角色卡与 `_index.yaml` 一致性及分册元数据静态校验。 |
+| [`quality.py`](./src/palimpsest/quality.py) | 续写/改写交付门禁（按分册/章定位、严格区分 `source_after` / `source`、支持按章归档 brief 与会话日志核查）。 |
+| [`check.py`](./src/palimpsest/check.py) | 一致性扫描：正典证据链原文命中核验、降噪人名漂移检测、伏笔滑窗追踪（排除主角名假通过）与状态过期预警。 |
+| [`context.py`](./src/palimpsest/context.py) | 分级上下文装配（精准匹配任务 brief、全类正典与时间线、相关性保底、整块裁剪绝不腰斩 YAML）。 |
+| [`export/`](./src/palimpsest/export/) | 衍生导出适配器（`epub.py` 打包标准电子书，`st.py` 编译 SillyTavern 世界书与写作卡，均支持纯内存生成）。 |
+| [`reader/`](./src/palimpsest/reader/) | 基于标准库 `ThreadingHTTPServer` 的本地 Web 工作台与只读 API（支持 `--read-only` / `PALIMPSEST_READ_ONLY=1`）。 |
 
 ### 2. 运行自动化测试
 
@@ -180,21 +182,22 @@ pytest tests/test_quality.py -v
 
 ---
 
-## 🌐 生产与 Demo 部署指南（以 lxinfei5.win + Cloudflare 为例）
+## 🌐 生产与 Demo 部署指南（以 Nginx + Cloudflare 为例）
 
-Palimpsest Web 工作台采用零额外外部重型依赖设计，后端仅依赖 Python 3.10+ 标准库与 pyyaml，可快速安全部署为在线演示站点。
+Palimpsest Web 工作台采用零额外外部重型依赖设计，后端仅依赖 Python 3.10+ 标准库与 `pyyaml`，可快速安全部署为只读在线演示站点。
 
 ### 1. 安全基线原则
 
 - 🔒 **永远只监听本地回环**：`palimpsest serve` 默认仅监听 `127.0.0.1:8765`，**绝不可直接暴露原生 HTTP 端口到公网**。
-- 🛡️ **反向代理与 Cloudflare WAF**：前端由 Nginx / Caddy 进行反向代理，并通过 Cloudflare CDN 代理回源，启用 SSL/TLS、防 DDoS 与防扫描。
+- 🔐 **公网必须开启只读模式**：对外演示时务必启用 `--read-only`（或设置环境变量 `PALIMPSEST_READ_ONLY=1`），并在反向代理层禁用 `POST` 等写方法，配合容器只读挂载（`./books:/app/books:ro`）。EPUB / SillyTavern 下载在只读模式下通过纯内存生成提供，不写盘。
+- 🛡️ **反向代理与 HTTPS**：前端由 Nginx / Caddy 进行反向代理并启用 TLS（如 Certbot 或 Cloudflare 代理）。
 - 👤 **最小权限运行**：使用非 root 专用用户（如 `palimpsest` 或容器隔离环境）运行应用。
 
 ---
 
 ### 2. 方式 A：Docker Compose 极简一键部署（推荐）
 
-仓库已内置生产就绪的 [`Dockerfile`](./Dockerfile) 与 [`docker-compose.yml`](./docker-compose.yml)：
+仓库已内置生产就绪的 [`Dockerfile`](./Dockerfile) 与 [`docker-compose.yml`](./docker-compose.yml)（默认开启 `PALIMPSEST_READ_ONLY=1` 与 `:ro` 只读挂载）：
 
 ```bash
 # 1. 在服务器上克隆仓库
@@ -217,12 +220,12 @@ docker compose logs -f
 
 ```bash
 # 1. 准备运行环境
-git clone https://github.com/lxinfei5/palimpsest.git /home/ubuntu/palimpsest
-cd /home/ubuntu/palimpsest
+git clone https://github.com/lxinfei5/palimpsest.git /opt/palimpsest
+cd /opt/palimpsest
 python3 -m venv .venv
 .venv/bin/pip install -e .
 
-# 2. 安装 systemd 服务（参考 deploy/palimpsest.service）
+# 2. 安装 systemd 服务（参考 deploy/palimpsest.service，默认带 --read-only）
 sudo cp deploy/palimpsest.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now palimpsest
@@ -235,22 +238,19 @@ sudo systemctl status palimpsest
 
 ### 4. 反向代理配置（以 Nginx 为例）
 
-将 [`deploy/nginx.conf.example`](./deploy/nginx.conf.example) 部署至服务器：
+参考脱敏模板 [`deploy/nginx.conf.example`](./deploy/nginx.conf.example)，替换 `your-domain.example` 后部署至服务器：
 
 ```bash
-# 1. 复制站点配置
-sudo cp deploy/nginx.conf.example /etc/nginx/sites-available/lxinfei5.win
-sudo ln -s /etc/nginx/sites-available/lxinfei5.win /etc/nginx/sites-enabled/
+# 1. 复制并修改站点配置（将 your-domain.example 替换为你的域名）
+sudo cp deploy/nginx.conf.example /etc/nginx/sites-available/palimpsest
+sudo ln -s /etc/nginx/sites-available/palimpsest /etc/nginx/sites-enabled/
 
 # 2. 测试配置并重载
 sudo nginx -t
 sudo systemctl reload nginx
 ```
 
-并在 **Cloudflare 控制台** 中：
-- 将 `lxinfei5.win` 的 DNS 解析记录开启橙色云朵（**Proxied** 代理模式）。
-- 在 **SSL/TLS** 设置中选择 **Flexible** 或 **Full** 模式。
-- 开启 **Always Use HTTPS** 与 **HTTP/2** 支持。
+并在 CDN / DNS 控制台（如 Cloudflare）中启用 HTTPS 与代理回源。
 
 ---
 

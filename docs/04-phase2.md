@@ -1,5 +1,7 @@
 # 二期工作单（并行）
 
+> **历史归档**：本工作单记录 2026-08-13 第二阶段并行落地过程。后续架构重整中已移除 `palimpsest.plugins` 动态加载层，改为在 `src/palimpsest/cli.py` 中显式注册全部核心内置子命令。
+
 在 MVP 之上补齐方向 A 第二阶段。各模块通过 `palimpsest.plugins.register_commands` 自注册 CLI，**不要改 `cli.py` 主体**，以免并行冲突。
 
 约定：模块提供 `register_cli(subparsers)`。

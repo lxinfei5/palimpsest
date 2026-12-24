@@ -6,6 +6,3 @@
 |------|------|----------|
 | `novel-lab/` | 小说工程参考 | 否（`.gitignore`） |
 | `silly-tavern/` | SillyTavern（AGPL） | 否；兼容导出只实现适配器 |
-
-完整备份：`../../Silly-refs-backup-20260812/`  
-原始工作区：`../../Silly/`
