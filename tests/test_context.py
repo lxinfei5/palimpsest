@@ -167,5 +167,49 @@ def test_help_lists_context_flags(capsys: pytest.CaptureFixture[str]):
     assert exc.value.code == 0
     out = capsys.readouterr().out
     assert "--chapter" in out
+    assert "--volume" in out
+    assert "--kind" in out
     assert "--max-chars" in out
     assert "--write-chunks" in out
+
+
+def test_context_excludes_unrelated_brief_and_preserves_yaml_blocks(tmp_path: Path):
+    # Harbor-bell continue context must NOT inject rewrite_brief.md
+    pack, _ = assemble_context(harbor_bell(), "harbor-bell", volume="continue", chapter="c004", max_chars=20_000)
+    assert "04_outline/continue_brief.md" in pack
+    assert "04_outline/rewrite_brief.md" not in pack
+    assert "02_canon/timeline/events.yaml" in pack
+
+    # Tight budget must not cut a YAML block mid-line/mid-file
+    dest = tmp_path / "harbor-bell"
+    shutil.copytree(harbor_bell(), dest)
+    (dest / "02_canon" / "factions" / "harbor-guild.yaml").write_text(
+        "id: harbor-guild\nname: 港口行会\nsummary: 管理渡船排班。\n",
+        encoding="utf-8",
+    )
+    big_pack, _ = assemble_context(dest, "harbor-bell", chapter="c004", max_chars=50_000)
+    assert "02_canon/factions/harbor-guild.yaml" in big_pack
+
+    tight, warnings = assemble_context(dest, "harbor-bell", chapter="c004", max_chars=6500)
+    assert warnings
+    # If open_threads.yaml is present, its last thread must be intact (never half-sliced)
+    if "03_continuity/open_threads.yaml" in tight:
+        assert "th-004" in tight
+
+
+def test_context_rewrite_pairs_with_original_source(tmp_path: Path):
+    dest = tmp_path / "harbor-bell"
+    shutil.copytree(harbor_bell(), dest)
+    rw_dir = dest / "05_manuscript" / "volumes" / "rewrite"
+    rw_dir.mkdir(parents=True)
+    (rw_dir / "volume.yaml").write_text("id: rewrite\ntitle: 改写版\nkind: rewrite\norder: 20\n", encoding="utf-8")
+    (rw_dir / "c002.md").write_text(
+        "---\nid: c002\nkind: rewrite\nsource_chapter: c002\n---\n\n# 二 改写海图\n\n改写后的风更硬。\n",
+        encoding="utf-8",
+    )
+    pack, _ = assemble_context(dest, "harbor-bell", volume="rewrite", chapter="c002", max_chars=30_000)
+    assert "04_outline/rewrite_brief.md" in pack
+    assert "04_outline/continue_brief.md" not in pack
+    assert "05_manuscript/original/c002.md" in pack
+    assert "05_manuscript/volumes/rewrite/c002.md" in pack
+

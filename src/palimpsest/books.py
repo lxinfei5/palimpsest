@@ -1,4 +1,4 @@
-"""Create, list, and inspect books."""
+"""Create, list, and inspect book sandboxes."""
 
 from __future__ import annotations
 
@@ -15,11 +15,25 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def load_yaml(path: Path) -> dict:
+def load_yaml_strict(path: Path) -> tuple[dict, str | None]:
+    """Load a YAML mapping, returning (data, error_message) without crashing on syntax errors."""
     if not path.is_file():
-        return {}
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    return data if isinstance(data, dict) else {}
+        return {}, None
+    try:
+        raw = path.read_text(encoding="utf-8")
+        data = yaml.safe_load(raw)
+    except (OSError, yaml.YAMLError) as exc:
+        return {}, f"invalid YAML in {path.name}: {exc}"
+    if data is None:
+        return {}, None
+    if not isinstance(data, dict):
+        return {}, f"YAML root in {path.name} must be a mapping"
+    return data, None
+
+
+def load_yaml(path: Path) -> dict:
+    data, _err = load_yaml_strict(path)
+    return data
 
 
 def create_book(root: Path, book_id: str, title: str | None = None) -> Path:
@@ -75,7 +89,9 @@ def iter_books(root: Path) -> list[dict]:
 
 
 def require_book(root: Path, book_id: str) -> Path:
-    dest = book_dir(root, book_id)
-    if not (dest / "00_meta" / "book.yaml").is_file():
+    book_id = validate_book_id(book_id)
+    dest = book_dir(root, book_id).resolve()
+    base = books_dir(root).resolve()
+    if dest.parent != base or not (dest / "00_meta" / "book.yaml").is_file():
         raise FileNotFoundError(f"book not found: {book_id}")
     return dest

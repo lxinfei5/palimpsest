@@ -1,0 +1,49 @@
+# Generic Nginx reverse-proxy template for a public read-only Palimpsest demo.
+# Replace `your-domain.example` with your domain and enable TLS via Certbot / Cloudflare.
+# Keep Palimpsest running with `--read-only` (or `PALIMPSEST_READ_ONLY=1`) whenever exposed publicly.
+
+server {
+    listen 80;
+    listen [::]:80;
+
+    server_name your-domain.example;
+    server_tokens off;
+    autoindex off;
+
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
+
+    # Public read-only demo: block mutating HTTP methods at the proxy layer as well.
+    if ($request_method !~ ^(GET|HEAD|OPTIONS)$) {
+        return 405;
+    }
+
+    location = /palimpsest {
+        return 301 /palimpsest/;
+    }
+
+    location ^~ /palimpsest/ {
+        proxy_pass http://127.0.0.1:8765/;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 60s;
+        add_header Cache-Control "no-store" always;
+    }
+
+    location ~ /\. {
+        deny all;
+        access_log off;
+        log_not_found off;
+    }
+
+    client_body_timeout 10;
+    client_header_timeout 10;
+    keepalive_timeout 5 5;
+    send_timeout 10;
+    client_max_body_size 1m;
+}

@@ -29,5 +29,8 @@ defaults:
   target_chapter_words: number
   style_notes: string
 
+check:                         # 可选：一致性检查书级配置
+  ignore_names: [string]       # 豁免 name-drift 误报的专有名词
+
 created_at: string             # ISO-8601
 updated_at: string

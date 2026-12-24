@@ -122,3 +122,53 @@ def test_export_unknown_volume():
         ]
     )
     assert rc == 2
+
+
+def test_export_st_generic_style_and_epub_rich_markdown(tmp_path: Path):
+    import shutil
+    from palimpsest.books import create_book
+    from palimpsest.export.epub import build_epub_bytes
+    from palimpsest.export.st import build_st_payloads
+
+    src = repo_root()
+    shutil.copytree(src / "templates", tmp_path / "templates")
+    shutil.copytree(src / "schemas", tmp_path / "schemas")
+    (tmp_path / "books").mkdir()
+    book = create_book(tmp_path, "star-drift", "星际漂流")
+    meta_path = book / "00_meta" / "book.yaml"
+    meta_path.write_text(
+        meta_path.read_text(encoding="utf-8").replace('style_notes: ""', 'style_notes: "硬科幻冷峻叙事"'),
+        encoding="utf-8",
+    )
+    _lore, writer = build_st_payloads(book, "star-drift")
+    first_mes = writer["data"]["first_mes"]
+    assert "硬科幻冷峻叙事" in first_mes
+    assert "以物件与规矩推动" not in first_mes
+
+    orig = book / "05_manuscript" / "original"
+    (orig / "c001.md").write_text(
+        "---\nid: c001\nkind: original\n---\n\n"
+        "# 第一章 启动\n\n"
+        "引擎**轰鸣**，指示灯*闪烁*，日志写着 `OK`。\n\n"
+        "> 舰桥保持静默。\n\n"
+        "- 检查氧气\n- 检查燃料\n\n"
+        "---\n\n"
+        "1. 点火\n2. 离港\n",
+        encoding="utf-8",
+    )
+    fname, data = build_epub_bytes(book, "star-drift", "original")
+    assert fname == "star-drift-original.epub"
+    # In-memory build must NOT create 07_export/epub
+    assert not (book / "07_export" / "epub").exists()
+
+    import io
+
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        xhtml = zf.read("OEBPS/c001.xhtml").decode("utf-8")
+        assert "<strong>轰鸣</strong>" in xhtml
+        assert "<em>闪烁</em>" in xhtml
+        assert "<code>OK</code>" in xhtml
+        assert "<blockquote>" in xhtml
+        assert "<ul>" in xhtml and "<ol>" in xhtml
+        assert "<hr/>" in xhtml
+

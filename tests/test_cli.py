@@ -93,3 +93,50 @@ def test_invalid_book_id(tmp_path: Path):
     (tmp_path / "schemas").mkdir()
     rc = main(["--root", str(tmp_path), "new", "Bad_ID"])
     assert rc == 2
+
+
+def test_validate_detects_orphan_card_and_sync_index_fixes(tmp_path: Path):
+    import shutil
+
+    src = repo_root()
+    shutil.copytree(src / "templates", tmp_path / "templates")
+    shutil.copytree(src / "schemas", tmp_path / "schemas")
+    (tmp_path / "books").mkdir()
+    book = create_book(tmp_path, "sync-demo", "索引同步")
+    # Template must not include dead 05_manuscript/exports dir
+    assert not (book / "05_manuscript" / "exports").exists()
+
+    card = book / "02_canon" / "characters" / "lin-qing.yaml"
+    card.write_text(
+        "id: lin-qing\nname: 林青\ntier: S\nsummary: 孤儿角色卡\n",
+        encoding="utf-8",
+    )
+    errors = validate_book(book)
+    assert any("missing from _index.yaml" in e for e in errors)
+
+    rc = main(["--root", str(tmp_path), "validate", "sync-demo", "--sync-index"])
+    assert rc == 0
+    assert validate_book(book) == []
+
+
+def test_validate_catches_invalid_yaml_and_parse_title_prefixes(tmp_path: Path):
+    import shutil
+    from palimpsest.books import require_book
+    from palimpsest.volumes import parse_title_from_name
+
+    assert parse_title_from_name("c001_雾来之前.md") == "雾来之前"
+    assert parse_title_from_name("r002_改写版.md") == "改写版"
+    assert parse_title_from_name("s003-番外.md") == "番外"
+
+    src = repo_root()
+    shutil.copytree(src / "templates", tmp_path / "templates")
+    shutil.copytree(src / "schemas", tmp_path / "schemas")
+    (tmp_path / "books").mkdir()
+    book = create_book(tmp_path, "bad-yaml", "语法检查")
+    (book / "02_canon" / "rules" / "broken.yaml").write_text("id: [unclosed\n", encoding="utf-8")
+    errors = validate_book(book)
+    assert any("invalid YAML" in e for e in errors)
+
+    with pytest.raises(ValueError):
+        require_book(tmp_path, "../escape")
+

@@ -13,9 +13,16 @@ class _WFile(BytesIO):
         return super().write(b)
 
 
-def _request(path: str, method: str = "GET", body_data: dict | None = None):
-    root = find_root(Path(__file__).resolve().parents[1])
-    handler_cls = build_handler(root)
+def _request(
+    path: str,
+    method: str = "GET",
+    body_data: dict | None = None,
+    *,
+    root: Path | None = None,
+    read_only: bool = False,
+):
+    resolved_root = root or find_root(Path(__file__).resolve().parents[1])
+    handler_cls = build_handler(resolved_root, read_only=read_only)
     handler = handler_cls.__new__(handler_cls)
     handler.path = path
     handler.command = method
@@ -157,4 +164,87 @@ def test_static_index():
     assert code == 200
     assert b"Palimpsest" in body
     assert b"workbench-body" in body
+    assert b"harbor-bell-lore.json" not in body
+
+    code_js, body_js, _ = _request("/app.js")
+    assert code_js == 200
+    js = body_js.decode("utf-8")
+    assert "&quot;" in js and "&#39;" in js
+
+
+def test_security_read_only_and_download_guards(tmp_path: Path):
+    import shutil
+
+    src = find_root(Path(__file__).resolve().parents[1])
+    shutil.copytree(src / "templates", tmp_path / "templates")
+    shutil.copytree(src / "schemas", tmp_path / "schemas")
+    book_dst = tmp_path / "books" / "harbor-bell"
+    shutil.copytree(src / "books" / "harbor-bell", book_dst)
+    # Remove any pre-existing exports to verify GET downloads never mutate disk
+    for sub in ("epub", "st"):
+        p = book_dst / "07_export" / sub
+        if p.exists():
+            shutil.rmtree(p)
+
+    # Read-only config & POST blocking
+    code, body, _ = _request("/api/config", root=tmp_path, read_only=True)
+    assert code == 200
+    assert json.loads(body.decode("utf-8"))["read_only"] is True
+
+    code, _, _ = _request(
+        "/api/books",
+        method="POST",
+        body_data={"id": "pwned", "title": "Pwned"},
+        root=tmp_path,
+        read_only=True,
+    )
+    assert code == 403
+    assert not (tmp_path / "books" / "pwned").exists()
+
+    code, _, _ = _request("/api/books/harbor-bell/export/st", method="POST", root=tmp_path, read_only=True)
+    assert code == 403
+
+    # Whitelist on ST download type
+    code, _, _ = _request("/api/download/harbor-bell/st/secret", root=tmp_path, read_only=True)
+    assert code == 400
+
+    # Valid GET downloads succeed in memory WITHOUT writing to 07_export/
+    code, body, _ = _request("/api/download/harbor-bell/st/lore", root=tmp_path, read_only=True)
+    assert code == 200
+    assert "entries" in body.decode("utf-8")
+    assert not (book_dst / "07_export" / "st").exists()
+
+    code, body, _ = _request("/api/download/harbor-bell/epub/original", root=tmp_path, read_only=True)
+    assert code == 200
+    assert len(body) > 100
+    assert not (book_dst / "07_export" / "epub").exists()
+
+    # Path traversal and invalid query args rejected with 400
+    code, _, _ = _request("/api/books/..%2Fetc/overview", root=tmp_path)
+    assert code == 400
+    code, _, _ = _request("/api/books/harbor-bell/context?max_chars=notanumber", root=tmp_path)
+    assert code == 400
+
+
+def test_api_canon_extras_overview_and_check_evidence():
+    code, body, _ = _request("/api/books/harbor-bell/canon")
+    assert code == 200
+    canon = json.loads(body.decode("utf-8"))
+    assert any(ex.get("name") == "阿麦的祖父" for ex in canon["extras"])
+    assert any(ev.get("when") == "c001" for ev in canon["timeline"])
+
+    code, body, _ = _request("/api/books/harbor-bell/overview")
+    assert code == 200
+    stats = json.loads(body.decode("utf-8"))["stats"]
+    for key in ("factions", "glossary", "timeline", "extras", "total_canon"):
+        assert key in stats
+    assert stats["timeline"] == 4
+    assert stats["extras"] == 1
+
+    code, body, _ = _request("/api/books/harbor-bell/check")
+    assert code == 200
+    chk = json.loads(body.decode("utf-8"))
+    assert chk["evidence_checked"] == 14
+    assert chk["evidence_verified"] == 14
+
 

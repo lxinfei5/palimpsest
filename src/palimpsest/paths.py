@@ -7,7 +7,6 @@ import re
 from pathlib import Path
 
 BOOK_ID_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
-VOLUME_SEP = "::"
 
 KIND_LABEL = {
     "original": "原作",
@@ -54,18 +53,3 @@ def validate_book_id(book_id: str) -> str:
     if not BOOK_ID_RE.match(book_id):
         raise ValueError("book-id must be lowercase letters, digits, and hyphens (e.g. harbor-bell)")
     return book_id
-
-
-def split_shelf_id(shelf_id: str) -> tuple[str, str | None]:
-    if not shelf_id:
-        return "", None
-    if VOLUME_SEP in shelf_id:
-        parent, vol = shelf_id.split(VOLUME_SEP, 1)
-        return parent, vol or None
-    return shelf_id, None
-
-
-def make_shelf_id(book_id: str, volume_id: str | None = None) -> str:
-    if not volume_id or volume_id == "original":
-        return book_id
-    return f"{book_id}{VOLUME_SEP}{volume_id}"

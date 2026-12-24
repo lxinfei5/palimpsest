@@ -26,7 +26,7 @@
           <span class="brand-mark" aria-hidden="true">叠</span>
           <div class="brand-text">
             <span class="brand-title">Palimpsest</span>
-            <span class="brand-badge">v0.2.0</span>
+            <span id="brand-version" class="brand-badge">v0.2.0</span>
           </div>
         </div>
         <div class="book-picker-wrap">
@@ -65,7 +65,7 @@
       <div class="stat-item"><span class="stat-label">字数规模：</span><span id="strip-chars">0 字</span></div>
       <div class="stat-item"><span class="stat-label">正典卡片：</span><span id="strip-canon">0 实体</span></div>
       <div class="stat-item"><span class="stat-label">活跃伏笔：</span><span id="strip-threads">0 条</span></div>
-      <div class="stat-item safe-pill">🔒 文件夹唯一真源 · L0~L3分级隔离</div>
+      <div id="safe-mode-pill" class="stat-item safe-pill">🔒 文件夹唯一真源 · L0~L3分级隔离</div>
     </div>
 
     <!-- Main Workspace Container -->
@@ -107,7 +107,7 @@
       <section id="view-canon" class="tab-view">
         <div class="canon-container">
           <nav class="sub-nav-pills" id="canon-nav">
-            <button type="button" class="sub-pill active" data-canon="characters">🎭 核心角色</button>
+            <button type="button" class="sub-pill active" data-canon="characters">🎭 角色档案</button>
             <button type="button" class="sub-pill" data-canon="locations">🗺️ 地理地点</button>
             <button type="button" class="sub-pill" data-canon="rules">📜 规则设定</button>
             <button type="button" class="sub-pill" data-canon="items">💎 关键物品</button>
@@ -131,7 +131,7 @@
 
           <div class="continuity-header mt-8">
             <h3>未闭合伏笔追踪 (Open Threads)</h3>
-            <p class="section-desc">已标记 <code>must_keep_on_continue: true</code> 的伏笔，在续写时会被静态门禁重点监控。</p>
+            <p class="section-desc">已标记 <code>must_keep_on_continue: true</code> 的伏笔，在续写滑窗内会被静态门禁重点监控。</p>
           </div>
           <div id="open-threads-table-wrap" class="table-card"></div>
 
@@ -152,7 +152,7 @@
             <div class="empty-state">
               <div class="empty-icon">📑</div>
               <h3>选择左侧大纲或任务书</h3>
-              <p>查看 <code>continue_brief.md</code> 与 <code>rewrite_brief.md</code> 的目标字数与创作指引。</p>
+              <p>查看 <code>continue_brief.md</code>、<code>rewrite_brief.md</code> 与按章归档任务书。</p>
             </div>
           </div>
         </div>
@@ -164,19 +164,20 @@
           <div class="audit-toolbar">
             <div class="toolbar-title">
               <h3>工程质量门禁与一致性审计</h3>
-              <p class="section-desc">确定性归代码，创造力归模型。利用本地规则对正文进行毫秒级合规检验。</p>
+              <p class="section-desc">确定性归代码，创造力归模型。检验证据链、人名漂移、伏笔滑窗、结构规范与交付门禁。</p>
             </div>
             <div class="toolbar-actions">
-              <button type="button" id="btn-run-quality" class="btn btn-primary">⚡ 运行质量门禁 (Quality)</button>
-              <button type="button" id="btn-run-check" class="btn btn-secondary">🔍 运行一致性检查 (Check)</button>
-              <button type="button" id="btn-run-validate" class="btn btn-secondary">📐 校验目录规范 (Validate)</button>
+              <select id="audit-volume-select" class="form-control" title="审计分册范围"></select>
+              <button type="button" id="btn-run-quality" class="btn btn-primary">⚡ 质量门禁 (Quality)</button>
+              <button type="button" id="btn-run-check" class="btn btn-secondary">🔍 一致性与证据 (Check)</button>
+              <button type="button" id="btn-run-validate" class="btn btn-secondary">📐 结构校验 (Validate)</button>
             </div>
           </div>
           <div id="audit-results-panel" class="audit-results-panel">
             <div class="empty-state">
               <div class="empty-icon">🛡️</div>
               <h3>点击上方按钮发起快速审计</h3>
-              <p>将检查 front matter 标识、字数偏离度、未入典人名漂移、未回收核心伏笔与会话日志。</p>
+              <p>将检查正典证据链原文命中、front matter 溯源、字数偏离度、人名漂移、伏笔监控与会话日志。</p>
             </div>
           </div>
         </div>
@@ -191,6 +192,14 @@
                 <label for="context-chapter-select">聚焦章节 (Focus Chapter)：</label>
                 <select id="context-chapter-select" class="form-control"></select>
               </div>
+              <div class="form-group">
+                <label for="context-kind-select">任务书类型 (Kind)：</label>
+                <select id="context-kind-select" class="form-control">
+                  <option value="auto">自动推断 (auto)</option>
+                  <option value="continue">续写 (continue)</option>
+                  <option value="rewrite">改写 (rewrite)</option>
+                </select>
+              </div>
               <div class="form-group flex-1">
                 <label for="context-max-chars">字符预算上限 (Max Chars): <strong id="max-chars-display">8000</strong></label>
                 <input type="range" id="context-max-chars" min="2000" max="32000" step="500" value="8000" class="form-range" />
@@ -201,11 +210,11 @@
             </div>
             <div class="priority-badges-row">
               <span class="p-badge p1">P1 System</span>
-              <span class="p-badge p2">P2 Brief</span>
+              <span class="p-badge p2">P2 匹配 Brief</span>
               <span class="p-badge p3">P3 S/A角色+状态</span>
-              <span class="p-badge p4">P4 地点/规则/物品</span>
+              <span class="p-badge p4">P4 全类设定+时间线</span>
               <span class="p-badge p5">P5 伏笔</span>
-              <span class="p-badge p6">P6 近文1-3章</span>
+              <span class="p-badge p6">P6 近文/源章对照</span>
               <span class="p-badge p7">P7 检索切片</span>
             </div>
           </div>
@@ -230,7 +239,7 @@
               <p>打包指定分册为标准的 `.epub` 文件，支持直接传输至 Kindle、微信读书、Apple Books 等阅读器。</p>
               <div class="export-actions">
                 <select id="export-epub-vol" class="form-control mb-3"></select>
-                <button type="button" id="btn-export-epub" class="btn btn-primary btn-block">一键导出并下载 EPUB</button>
+                <button type="button" id="btn-export-epub" class="btn btn-primary btn-block">一键下载 EPUB</button>
               </div>
             </div>
 
@@ -240,8 +249,8 @@
               <p>将正典设定转换为酒馆 World Info 世界书 JSON，将系统人设编译为 chara_card_v2 写作卡。</p>
               <div class="export-actions">
                 <div class="btn-group-stacked">
-                  <button type="button" id="btn-export-st-lore" class="btn btn-secondary mb-2">下载世界书 (harbor-bell-lore.json)</button>
-                  <button type="button" id="btn-export-st-writer" class="btn btn-secondary">下载写作卡 (harbor-bell-writer.json)</button>
+                  <button type="button" id="btn-export-st-lore" class="btn btn-secondary mb-2">下载世界书 (<span id="export-st-lore-name">book-lore.json</span>)</button>
+                  <button type="button" id="btn-export-st-writer" class="btn btn-secondary">下载写作卡 (<span id="export-st-writer-name">book-writer.json</span>)</button>
                 </div>
               </div>
             </div>

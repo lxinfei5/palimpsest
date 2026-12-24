@@ -1,4 +1,6 @@
 # 03_continuity/open_threads.yaml
+# 多分支（如 rewrite / side-01）如需独立状态，可放至 03_continuity/volumes/<volume-id>/open_threads.yaml，
+# 未建立分册覆盖时默认回退到 03_continuity/open_threads.yaml。
 book_id: string
 updated_at: string|null
 threads:
@@ -8,9 +10,11 @@ threads:
     planted_at: string         # c001
     payoff_at: string|null
     summary: string
+    keywords: [string]         # 可选：显式监控关键词（避免仅靠自动分词）
     must_keep_on_continue: boolean
 
 # 03_continuity/character_states.yaml
+# 同样支持 03_continuity/volumes/<volume-id>/character_states.yaml 分册覆盖。
 # book_id / as_of_chapter / updated_at
 states:
   - id: string                 # character id

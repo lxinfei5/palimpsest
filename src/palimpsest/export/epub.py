@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import re
 import uuid
 import zipfile
@@ -11,9 +12,18 @@ from xml.sax.saxutils import escape
 from palimpsest.books import load_yaml
 from palimpsest.volumes import chapter_heading, resolve_volume, strip_front_matter
 
+_RE_ORDERED = re.compile(r"^\d+\.\s+(.+)$")
+_RE_CODE = re.compile(r"`([^`]+)`")
+_RE_BOLD = re.compile(r"\*\*(.+?)\*\*")
+_RE_ITALIC = re.compile(r"(?<!\*)\*([^*]+?)\*(?!\*)")
 
-def export_epub(book_path: Path, book_id: str, volume_id: str | None = "original") -> Path:
-    """Write `07_export/epub/<book-id>-<volume>.epub`."""
+
+def build_epub_bytes(
+    book_path: Path,
+    book_id: str,
+    volume_id: str | None = "original",
+) -> tuple[str, bytes]:
+    """Build an EPUB in memory without touching disk. Returns (filename, bytes)."""
     want = volume_id or "original"
     vol = resolve_volume(book_path, book_id, want)
     if vol is None:
@@ -38,10 +48,9 @@ def export_epub(book_path: Path, book_id: str, volume_id: str | None = "original
         xhtml = _chapter_xhtml(heading, body, language)
         items.append((f"{stem}.xhtml", f"chap-{stem}", heading, xhtml.encode("utf-8")))
 
-    out = book_path / "07_export" / "epub" / f"{book_id}-{vol_id}.epub"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    _write_epub(
-        out,
+    buf = io.BytesIO()
+    _write_epub_stream(
+        buf,
         [
             ("mimetype", b"application/epub+zip", zipfile.ZIP_STORED),
             ("META-INF/container.xml", _container_xml().encode("utf-8"), zipfile.ZIP_DEFLATED),
@@ -61,6 +70,15 @@ def export_epub(book_path: Path, book_id: str, volume_id: str | None = "original
             ],
         ],
     )
+    return f"{book_id}-{vol_id}.epub", buf.getvalue()
+
+
+def export_epub(book_path: Path, book_id: str, volume_id: str | None = "original") -> Path:
+    """Write `07_export/epub/<book-id>-<volume>.epub`."""
+    filename, data = build_epub_bytes(book_path, book_id, volume_id)
+    out = book_path / "07_export" / "epub" / filename
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(data)
     return out
 
 
@@ -75,8 +93,8 @@ def _attr(text: str) -> str:
     return escape(text, {'"': "&quot;", "'": "&apos;"})
 
 
-def _write_epub(path: Path, files: list[tuple[str, bytes, int]]) -> None:
-    with zipfile.ZipFile(path, "w") as zf:
+def _write_epub_stream(dest: io.BytesIO, files: list[tuple[str, bytes, int]]) -> None:
+    with zipfile.ZipFile(dest, "w") as zf:
         for name, data, compress in files:
             info = zipfile.ZipInfo(filename=name, date_time=(2026, 1, 1, 0, 0, 0))
             info.compress_type = compress
@@ -180,29 +198,100 @@ def _chapter_xhtml(title: str, markdown: str, language: str) -> str:
     )
 
 
+def _inline_xhtml(text: str) -> str:
+    escaped = escape(text)
+    codes: list[str] = []
+
+    def _stash_code(match: re.Match[str]) -> str:
+        idx = len(codes)
+        codes.append(f"<code>{match.group(1)}</code>")
+        return f"\x00CODE{idx}\x00"
+
+    escaped = _RE_CODE.sub(_stash_code, escaped)
+    escaped = _RE_BOLD.sub(r"<strong>\1</strong>", escaped)
+    escaped = _RE_ITALIC.sub(r"<em>\1</em>", escaped)
+    for idx, snippet in enumerate(codes):
+        escaped = escaped.replace(f"\x00CODE{idx}\x00", snippet)
+    return escaped
+
+
 def _md_to_xhtml(text: str) -> str:
     parts: list[str] = []
     para: list[str] = []
+    quote_lines: list[str] = []
+    list_tag: str | None = None
 
-    def flush() -> None:
+    def flush_para() -> None:
         if not para:
             return
-        inner = "<br/>\n".join(escape(line) for line in para)
+        inner = "<br/>\n".join(_inline_xhtml(line) for line in para)
         parts.append(f"<p>{inner}</p>")
         para.clear()
+
+    def flush_quote() -> None:
+        if not quote_lines:
+            return
+        inner = "<br/>\n".join(_inline_xhtml(line) for line in quote_lines)
+        parts.append(f"<blockquote><p>{inner}</p></blockquote>")
+        quote_lines.clear()
+
+    def flush_list() -> None:
+        nonlocal list_tag
+        if list_tag is not None:
+            parts.append(f"</{list_tag}>")
+            list_tag = None
 
     for raw in text.splitlines():
         line = raw.strip()
         if not line:
-            flush()
+            flush_para()
+            flush_quote()
+            flush_list()
+            continue
+        if line in {"---", "***", "___"}:
+            flush_para()
+            flush_quote()
+            flush_list()
+            parts.append("<hr/>")
             continue
         if line.startswith("#"):
-            flush()
             hashes = len(line) - len(line.lstrip("#"))
-            level = min(max(hashes, 1), 6)
-            heading = line[hashes:].strip()
-            parts.append(f"<h{level}>{escape(heading)}</h{level}>")
+            if 1 <= hashes <= 6 and (len(line) == hashes or line[hashes] == " "):
+                flush_para()
+                flush_quote()
+                flush_list()
+                heading = line[hashes:].strip()
+                parts.append(f"<h{hashes}>{_inline_xhtml(heading)}</h{hashes}>")
+                continue
+        if line.startswith(">"):
+            flush_para()
+            flush_list()
+            quote_lines.append(line[1:].lstrip())
             continue
+        if line.startswith(("- ", "* ")):
+            flush_para()
+            flush_quote()
+            if list_tag != "ul":
+                flush_list()
+                parts.append("<ul>")
+                list_tag = "ul"
+            parts.append(f"<li>{_inline_xhtml(line[2:].strip())}</li>")
+            continue
+        ordered = _RE_ORDERED.match(line)
+        if ordered:
+            flush_para()
+            flush_quote()
+            if list_tag != "ol":
+                flush_list()
+                parts.append("<ol>")
+                list_tag = "ol"
+            parts.append(f"<li>{_inline_xhtml(ordered.group(1).strip())}</li>")
+            continue
+        flush_quote()
+        flush_list()
         para.append(line)
-    flush()
+
+    flush_para()
+    flush_quote()
+    flush_list()
     return "\n".join(parts)

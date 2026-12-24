@@ -146,3 +146,65 @@ def test_unknown_volume_exits_2(capsys: pytest.CaptureFixture[str]):
     err = capsys.readouterr().err
     assert rc == 2
     assert "volume not found" in err
+
+
+def test_evidence_verification_passes_on_demo_and_catches_fabrication(tmp_path: Path):
+    demo_report = check_book(repo_root() / "books" / "harbor-bell", "harbor-bell")
+    assert demo_report.ok
+    assert demo_report.evidence_checked == 14
+    assert demo_report.evidence_verified == 14
+
+    book = _copy_harbor(tmp_path)
+    item = book / "02_canon" / "items" / "harbor-bell.yaml"
+    raw = item.read_text(encoding="utf-8")
+    injected = raw.replace(
+        "tags: [bell]",
+        "  - ref: c003\n    quote: 一段完全捏造的伪造引文\n    confidence: high\n"
+        "  - ref: c999\n    quote: 缺失章节\n    confidence: high\n"
+        "tags: [bell]",
+    )
+    item.write_text(injected, encoding="utf-8")
+    rep = check_book(book, "harbor-bell")
+    assert not rep.ok
+    assert any("quote not found in c003" in e for e in rep.errors)
+    assert any("ref 'c999' does not match" in e for e in rep.errors)
+
+
+def test_common_3char_nouns_not_flagged_and_ignore_names(tmp_path: Path):
+    allow = {"顾青桐", "沈晚潮"}
+    prose = "桌上摆着青铜器、玻璃瓶与青花瓷，窗外白玉兰映着明月光，长明灯照亮石头路。"
+    assert find_unknown_person_names(prose, allow) == []
+
+    book = _copy_harbor(tmp_path)
+    meta = book / "00_meta" / "book.yaml"
+    meta.write_text(
+        meta.read_text(encoding="utf-8") + "\ncheck:\n  ignore_names: [赵铁柱]\n",
+        encoding="utf-8",
+    )
+    chap = book / "05_manuscript" / "volumes" / "continue" / "c005.md"
+    chap.write_text(
+        "---\nid: c005\nkind: continue\nsource_after: c004\n---\n\n「赵铁柱」三个字。\n",
+        encoding="utf-8",
+    )
+    rep = check_book(book, "harbor-bell", volume="continue")
+    assert rep.ok
+
+
+def test_open_threads_no_protagonist_false_pass_and_volume_continuity(tmp_path: Path):
+    # Scanning only continue (c004) must warn on th-002 ("名字" not in c004),
+    # NOT falsely pass just because protagonist 沈晚潮 appears in c004.
+    rep = check_book(repo_root() / "books" / "harbor-bell", "harbor-bell", volume="continue")
+    assert rep.ok
+    assert any("th-002" in w for w in rep.warnings)
+
+    # Volume-scoped continuity override
+    book = _copy_harbor(tmp_path)
+    scoped = book / "03_continuity" / "volumes" / "continue"
+    scoped.mkdir(parents=True)
+    (scoped / "character_states.yaml").write_text(
+        "book_id: harbor-bell\nas_of_chapter: c001\nstates: []\n",
+        encoding="utf-8",
+    )
+    rep_vol = check_book(book, "harbor-bell", volume="continue")
+    assert any("stale-states" in w and "c001" in w for w in rep_vol.warnings)
+

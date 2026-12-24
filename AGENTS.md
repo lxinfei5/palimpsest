@@ -107,20 +107,25 @@
 
 ### 5.1 `ingest`
 
-输入：用户本地文件。  
+输入：用户本地 `.txt` / `.md` 文件。优先运行确定性 CLI（不消耗模型，符合铁则 6）：
+
+```text
+palimpsest ingest <book-id> <本地文件路径> [--new-version] [--dry-run]
+```
+
 输出：
 
-1. 原料 → `01_sources/raw/` + `SOURCE.txt`
+1. 原料 → `01_sources/raw/` + `SOURCE.txt`（含 SHA-256 校验，绝不覆写已有同名原料）
 2. 规范化 → `01_sources/normalized/full.md` + `chapters/cXXX.md`
-3. 同步一份到 `05_manuscript/original/`（仅首次）
-4. 更新 `book.yaml` 的 `source` 与 `_agent/STATE.md`
+3. 同步一份到 `05_manuscript/original/`（仅首次；若已有原稿且加 `--new-version`，写入 `original/v002_YYYYMMDD/`）
+4. 更新 `book.yaml` 的 `source`、`progress.original_chapters`；随后由 Agent 更新 `_agent/STATE.md`
 
 ### 5.2 `parse-characters`
 
 输出：
 
-1. `02_canon/characters/_index.yaml`
-2. S/A（及需要的 B）独立 yaml，字段见 `schemas/character.schema.yaml`
+1. S/A（及需要的 B）独立 `<slug>.yaml`（**唯一真源**），字段见 `schemas/character.schema.yaml`
+2. 运行 `palimpsest validate <book-id> --sync-index` 单向派生刷新 `02_canon/characters/_index.yaml`
 3. `_relationships.md`；C 级进 `_extras.yaml`
 4. Session 写置信度、冲突、待确认项
 
@@ -141,21 +146,21 @@ evidence:
 
 ### 5.4 `continue`
 
-1. 读：book.yaml、核心角色、continuity、outline/brief、最近 1–3 章
+1. 读：book.yaml、核心角色、continuity（多分支时支持 `03_continuity/volumes/<vol>/` 覆盖）、outline/brief（支持 `04_outline/briefs/<chapter>.md` 按章归档）、最近 1–3 章
 2. 写到 `05_manuscript/volumes/continue/`（或 `side-01/`），维护 `volume.yaml`
 3. 更新 `03_continuity/*`
 4. **不得**静默改 canon；必须改设定时写入 `09_reviews/canon_change_requests.md` 或向用户确认
 5. 正文 YAML front matter 必填：`id`、`kind: continue`、`source_after`（所接上一章）
-6. 对照 `04_outline/continue_brief.md` 的目标字数；落盘后跑 `palimpsest quality <book-id>`
+6. 对照目标章 brief 或 `04_outline/continue_brief.md` 的目标字数；落盘后跑 `palimpsest quality <book-id> --volume continue --chapter <id>` 与 `palimpsest check <book-id>`
 7. 本次 session 必须含 Input / Actions / Open questions（模板：`08_sessions/TEMPLATE.md`）
 
 ### 5.5 `rewrite`
 
-1. 读 original 目标章 + `04_outline/rewrite_brief.md`
+1. 读 original 目标章 + 目标章 brief 或 `04_outline/rewrite_brief.md`
 2. 写到 `05_manuscript/volumes/rewrite/`，front matter 记录源章与意图
 3. 正文 YAML front matter 必填：`id`、`kind: rewrite`、`source` 或 `source_chapter`（对应 original 章）
 4. 对照 rewrite_brief 字数与硬约束；不得覆盖 `05_manuscript/original/`
-5. 落盘后跑 `palimpsest quality <book-id> --chapter <id>`；session 要求同 §5.4
+5. 落盘后跑 `palimpsest quality <book-id> --volume rewrite --chapter <id>` 与 `palimpsest check <book-id>`；session 要求同 §5.4
 
 ---
 
@@ -174,17 +179,19 @@ evidence:
 - 前后矛盾 → `03_continuity/conflicts.md`，不要直接抹掉
 - 不编造原文没有的重大身世，除非任务是创意扩写且已标明
 
-### Quality gate
+### Quality & Consistency gates
 
 续写/改写落盘后执行：
 
 ```text
-palimpsest quality <book-id> [--chapter c004]
+palimpsest validate <book-id>
+palimpsest quality <book-id> [--volume continue] [--chapter c004]
+palimpsest check <book-id> [--volume continue] [--thread-window 3]
 ```
 
-- 未指定 `--chapter` 时检查最新一篇 continue/rewrite
-- **错误（退出 1）**：缺章、`kind` 不是 continue/rewrite、缺 `id` / `kind` / `source_after` 或源章字段
-- **警告（仍退出 0）**：无 brief、字数偏离目标、无 session 或缺少 Input / Actions / Open questions
+- `quality` 未指定 `--chapter` 时检查最新一篇 continue/rewrite
+- **错误（退出 1）**：缺章、`kind` 不是 continue/rewrite、缺 `id` / `kind`、或 `continue` 缺 `source_after` / `rewrite` 缺 `source` 或 `source_chapter`；以及 `check` 发现伪造/失效的正典证据引文或未入典人名漂移
+- **警告（仍退出 0）**：无 brief、字数偏离目标、无 session（忽略旧日志 `## Next` 误匹配）或缺少 Input / Actions / Open questions、滑窗内未提及的必保伏笔、过期 `as_of_chapter`
 - 人工清单：`09_reviews/quality_checklist.md`
 
 ---

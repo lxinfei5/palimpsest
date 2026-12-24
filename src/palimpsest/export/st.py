@@ -7,16 +7,20 @@ import re
 from pathlib import Path
 
 from palimpsest.books import load_yaml
+from palimpsest.canon import (
+    load_all_lore,
+    load_character_states,
+    load_characters,
+    load_open_threads,
+    load_timeline,
+)
 
-CANON_KINDS = ("characters", "locations", "factions", "items", "rules", "glossary")
-_TIER_RANK = {"S": 0, "A": 1, "B": 2, "C": 3}
 
-
-def export_st(book_path: Path, book_id: str) -> list[Path]:
-    """Write `07_export/st/<book-id>-lore.json` and `<book-id>-writer.json`."""
+def build_st_payloads(book_path: Path, book_id: str) -> tuple[dict, dict]:
+    """Build SillyTavern (lore_payload, writer_payload) in memory without disk writes."""
     meta = load_yaml(book_path / "00_meta" / "book.yaml")
     system_prompt = _load_system_prompt(book_path)
-    characters = _load_characters(book_path)
+    characters = load_characters(book_path)
     world = _load_world(book_path)
 
     entries: dict[str, dict] = {}
@@ -71,14 +75,20 @@ def export_st(book_path: Path, book_id: str) -> list[Path]:
         lore_order += 1
         uid += 1
 
-    extra = _continuity_entries(book_path, uid)
-    entries.update(extra)
+    entries.update(_continuity_entries(book_path, uid))
+    lore_payload = {"entries": entries}
+    writer_payload = _writer_card(book_id, meta, characters, system_prompt)
+    return lore_payload, writer_payload
 
+
+def export_st(book_path: Path, book_id: str) -> list[Path]:
+    """Write `07_export/st/<book-id>-lore.json` and `<book-id>-writer.json`."""
+    lore_payload, writer_payload = build_st_payloads(book_path, book_id)
     out_dir = book_path / "07_export" / "st"
     lore_path = out_dir / f"{book_id}-lore.json"
     writer_path = out_dir / f"{book_id}-writer.json"
-    _write_json(lore_path, {"entries": entries})
-    _write_json(writer_path, _writer_card(book_id, meta, characters, system_prompt))
+    _write_json(lore_path, lore_payload)
+    _write_json(writer_path, writer_payload)
     return [lore_path, writer_path]
 
 
@@ -98,45 +108,11 @@ def _load_system_prompt(book_path: Path) -> str:
     return re.sub(r"^# [^\n]*\n+", "", text).strip()
 
 
-def _iter_canon_yaml(directory: Path) -> list[dict]:
-    if not directory.is_dir():
-        return []
-    cards: list[dict] = []
-    for path in sorted(directory.glob("*.y*ml")):
-        if path.suffix.lower() not in {".yaml", ".yml"}:
-            continue
-        if path.name.startswith("_"):
-            continue
-        data = load_yaml(path)
-        if not data:
-            continue
-        data.setdefault("id", path.stem)
-        cards.append(data)
-    return cards
-
-
-def _load_characters(book_path: Path) -> list[dict]:
-    cards = _iter_canon_yaml(book_path / "02_canon" / "characters")
-    cards.sort(
-        key=lambda c: (
-            _TIER_RANK.get(str(c.get("tier") or "C").upper(), 9),
-            str(c.get("id") or ""),
-        )
-    )
-    return cards
-
-
 def _load_world(book_path: Path) -> list[dict]:
     cards: list[dict] = []
-    for kind in CANON_KINDS:
-        if kind == "characters":
-            continue
-        cards.extend(_iter_canon_yaml(book_path / "02_canon" / kind))
-    events_path = book_path / "02_canon" / "timeline" / "events.yaml"
-    events = load_yaml(events_path)
-    for ev in events.get("events") or []:
-        if not isinstance(ev, dict):
-            continue
+    for cat_cards in load_all_lore(book_path).values():
+        cards.extend(cat_cards)
+    for ev in load_timeline(book_path):
         cards.append(
             {
                 "id": ev.get("id") or "",
@@ -154,7 +130,7 @@ def _continuity_entries(book_path: Path, start_uid: int) -> dict[str, dict]:
     out: dict[str, dict] = {}
     uid = start_uid
 
-    states_doc = load_yaml(book_path / "03_continuity" / "character_states.yaml")
+    states_doc, _spath = load_character_states(book_path)
     states = [s for s in (states_doc.get("states") or []) if isinstance(s, dict)]
     if states:
         lines = [f"角色状态 as_of {states_doc.get('as_of_chapter') or '?'}"]
@@ -179,7 +155,7 @@ def _continuity_entries(book_path: Path, start_uid: int) -> dict[str, dict]:
         )
         uid += 1
 
-    threads_doc = load_yaml(book_path / "03_continuity" / "open_threads.yaml")
+    threads_doc, _tpath = load_open_threads(book_path)
     threads = [t for t in (threads_doc.get("threads") or []) if isinstance(t, dict)]
     if threads:
         lines = ["未收束线索"]
@@ -351,15 +327,20 @@ def _writer_card(
     title = str(meta.get("title") or book_id)
     synopsis = str(meta.get("synopsis") or "")
     defaults = meta.get("defaults") if isinstance(meta.get("defaults"), dict) else {}
+    style_notes = str(defaults.get("style_notes") or "").strip()
     personality = "；".join(
         str(x)
         for x in (
-            defaults.get("style_notes"),
+            style_notes,
             defaults.get("pov"),
             defaults.get("tense"),
         )
         if x
     )
+
+    first_mes = f"准备续写《{title}》。只使用本书正典、当前状态与任务书。"
+    if style_notes:
+        first_mes += f"文风约定：{style_notes}"
 
     examples: list[str] = []
     for card in characters:
@@ -386,10 +367,7 @@ def _writer_card(
             "description": synopsis,
             "personality": personality,
             "scenario": synopsis,
-            "first_mes": (
-                f"准备续写《{title}》。只使用本书正典与任务书；"
-                "对话短，少解释，以物件与规矩推动。"
-            ),
+            "first_mes": first_mes,
             "mes_example": mes_example,
             "post_history_instructions": system_prompt,
             "tags": tags,

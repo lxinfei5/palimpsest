@@ -1,33 +1,38 @@
 # 一致性检查（P2-D）
 
-CLI：`palimpsest check <book-id> [--volume continue]`
+CLI：`palimpsest check <book-id> [--volume continue] [--thread-window 3]`
 
-启发式三条，不调用模型。
+四条确定性审计规则，不调用模型。
 
 | 规则 | 做什么 | 级别 |
 |------|--------|------|
-| name-drift | 正文里像人名的词能否被 `02_canon` 解释 | **error** |
-| open-threads | `must_keep_on_continue` 且 `status: open` 的线索，最近续写（或指定分册最新章）是否点到标题/摘要里的关键词 | warning |
-| stale-states | `character_states.yaml` 的 `as_of_chapter` 是否落后于扫描范围内最新章 | warning |
+| `evidence` | 核验 `02_canon/` 角色与全部设定卡的 `evidence` 出处章节是否存在、`quote` 引文（支持 `……` / `...` 省略号拼接）是否真实按序命中原文；`voice_samples` 与无证据非推断卡给警告 | **error**（伪造/断裂证据） / warning（缺证据或语料漂移） |
+| `name-drift` | 正文里像完整人名的词能否被 `02_canon`（或书级 `check.ignore_names`）解释 | **error** |
+| `open-threads` | `must_keep_on_continue` 且 `status: open` 的线索，在最近 `--thread-window`（默认 3）章内是否点到非主角名关键词 | warning |
+| `stale-states` | `character_states.yaml`（支持 `03_continuity/volumes/<vol>/` 覆盖）的 `as_of_chapter` 是否落后于扫描范围内最新章 | warning |
 
 退出码：仅 warning → `0`；有 error → `1`。
 
-## 人名漂移
+## 1. 证据链核验（`evidence`）
 
-1. 从 `02_canon/characters/_index.yaml`、各角色卡、`_extras.yaml` 收集 `name` / `aliases`。
-2. 地点、物品、势力、术语、规则的 `name` / `aliases` 一并加入允许表（所以「灰屿」「灯塔」「鹿回头」「铜铃」不会误报）。
-3. 扫描指定分册，或默认全部 `05_manuscript` 分册。
-4. 只把**像完整人名**的记号当问题：
-   - 三字、百家姓开头，或四字复姓（欧阳 / 司马…）+ 名；名字里不含虚词、趋向/言说动词；
-   - 或拉丁文 `First Last`。
-5. 二字词（如「朱砂」）以及「边角磨圆」这类单姓四字短语默认不报。
+- 扫描 `02_canon/characters/<slug>.yaml` 与 `locations/factions/items/rules/glossary` 全部设定卡。
+- 每条 `evidence` 的 `ref`（如 `c001`、`c004`、`full.md`、`original/c002`）必须在手稿或 `01_sources/normalized/` 中存在，否则报 **error**。
+- `quote` 去除空白差异并按省略号拆段后，必须按序命中对应章节原文，否则报 **error**，防止模型幻觉伪造证据。
+- 若某张正典卡未标记 `inferred: true` 且 `evidence` 为空，发出 **warning**。
 
-因此，正文里冒出未入典的「赵铁柱」这类完整汉名 → **error**。路人若只写「那汉子」则不会触发。
+## 2. 人名漂移（`name-drift`）
 
-## 未收束线索
+1. 从 `02_canon/characters/`（含 `_extras.yaml`）与全部 5 类设定收集 `name` / `aliases` 作为白名单，并支持 `00_meta/book.yaml` 的 `check.ignore_names`（或 `03_continuity/check_ignore.yaml`）书级豁免。
+2. 对常见非人名三字器物/植物/场所词与高频后缀进行降噪过滤（如「白玉兰」「青铜器」「明月光」「玻璃瓶」等不误报）。
+3. 正文里冒出未入典的完整汉名（如「赵铁柱」「欧阳铁柱」）或拉丁全名（`First Last`）→ **error**。
 
-只检查 `must_keep_on_continue: true` 且仍 `open` 的条目。未指定 `--volume` 时看 **continue** 分册最新章；指定了则看该分册最新章。标题、引号短语、摘要里的专名/二字以上实词，命中任一即算提及。漏了只警告，不判失败。
+## 3. 未收束线索（`open-threads`）
 
-## 过期状态
+- 只检查 `must_keep_on_continue: true` 且仍 `open` 的条目（支持分册覆盖 `03_continuity/volumes/<vol>/open_threads.yaml`）。
+- 优先使用条目的显式 `keywords`；自动提取关键词时**剔除角色名与别名**，避免「主角出场即假通过」。
+- 采用最近 `--thread-window` 章滑窗（默认 `3`，单章严格检查可传 `--thread-window 1`），更贴合长篇多线交错推进的规律。
 
-`as_of_chapter` 的排序键小于范围内最新 `cNNN` / `rNNN` / `sNNN` 时警告。状态超前（续写已更新、却在扫原作分册）不警告。
+## 4. 过期状态（`stale-states`）
+
+- 支持分册覆盖 `03_continuity/volumes/<vol>/character_states.yaml`，未建立时回退至默认 `03_continuity/character_states.yaml`。
+- `as_of_chapter` 的排序键小于范围内最新 `cNNN` / `rNNN` / `sNNN` 时警告。

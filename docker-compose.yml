@@ -6,6 +6,8 @@ services:
     ports:
       - "127.0.0.1:8765:8765"
     volumes:
-      - ./books:/app/books
+      # Read-only mount for public demo; remove `:ro` and set PALIMPSEST_READ_ONLY=0 for local authoring.
+      - ./books:/app/books:ro
     environment:
       - PYTHONUNBUFFERED=1
+      - PALIMPSEST_READ_ONLY=1

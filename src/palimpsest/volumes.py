@@ -1,4 +1,4 @@
-"""Discover manuscript volumes and chapters."""
+"""Discover manuscript volumes and chapters (including versioned original snapshots)."""
 
 from __future__ import annotations
 
@@ -6,24 +6,25 @@ import re
 from pathlib import Path
 
 from palimpsest.books import load_yaml
-from palimpsest.paths import KIND_LABEL, make_shelf_id
+from palimpsest.chapters import (
+    chapter_heading,
+    chapter_sort_key,
+    parse_title_from_name,
+    strip_front_matter,
+)
+from palimpsest.paths import KIND_LABEL
 
-CHAPTER_NAME = re.compile(r"^(c|r|s)(\d+)", re.I)
+VERSION_DIR_RE = re.compile(r"^v(\d+)(?:[_-].*)?$", re.I)
 
-
-def chapter_sort_key(name: str) -> tuple:
-    stem = Path(name).stem
-    m = CHAPTER_NAME.match(stem)
-    n = int(m.group(2)) if m else 9999
-    return (n, stem)
-
-
-def parse_title_from_name(name: str) -> str:
-    stem = Path(name).stem
-    m = re.match(r"c\d+_(.+)$", stem, re.I)
-    if m:
-        return m.group(1)
-    return stem
+__all__ = [
+    "chapter_heading",
+    "chapter_sort_key",
+    "discover_volumes",
+    "list_md_chapters",
+    "parse_title_from_name",
+    "resolve_volume",
+    "strip_front_matter",
+]
 
 
 def list_md_chapters(directory: Path) -> list[Path]:
@@ -53,32 +54,68 @@ def _volume_meta(vol_dir: Path, defaults: dict) -> dict:
     return meta
 
 
+def _discover_original_versions(original_dir: Path, book_id: str) -> list[dict]:
+    """Discover flat original/ chapters plus any original/vNNN_*/ versioned directories."""
+    volumes: list[dict] = []
+    root_chapters = list_md_chapters(original_dir)
+    if root_chapters or (original_dir / "volume.yaml").is_file():
+        meta = _volume_meta(
+            original_dir,
+            {
+                "id": "original",
+                "title": "原作",
+                "kind": "original",
+                "order": 0,
+                "parent_book": book_id,
+            },
+        )
+        volumes.append(
+            {
+                **meta,
+                "dir": original_dir,
+                "chapters": root_chapters,
+            }
+        )
+
+    version_dirs = sorted(
+        (
+            child
+            for child in original_dir.iterdir()
+            if child.is_dir() and VERSION_DIR_RE.match(child.name)
+        ),
+        key=lambda p: (int(VERSION_DIR_RE.match(p.name).group(1)), p.name),  # type: ignore[union-attr]
+    )
+    for idx, child in enumerate(version_dirs, start=1):
+        chapters = list_md_chapters(child)
+        if not chapters and not (child / "volume.yaml").is_file():
+            continue
+        meta = _volume_meta(
+            child,
+            {
+                "id": child.name,
+                "title": f"原作 ({child.name})",
+                "kind": "original",
+                "order": idx,
+                "parent_book": book_id,
+            },
+        )
+        volumes.append(
+            {
+                **meta,
+                "dir": child,
+                "chapters": chapters,
+            }
+        )
+    return volumes
+
+
 def discover_volumes(book_path: Path, book_id: str) -> list[dict]:
     ms = book_path / "05_manuscript"
     volumes: list[dict] = []
 
     original = ms / "original"
     if original.is_dir():
-        chapters = list_md_chapters(original)
-        if chapters or (original / "volume.yaml").is_file():
-            meta = _volume_meta(
-                original,
-                {
-                    "id": "original",
-                    "title": "原作",
-                    "kind": "original",
-                    "order": 0,
-                    "parent_book": book_id,
-                },
-            )
-            volumes.append(
-                {
-                    **meta,
-                    "dir": original,
-                    "shelf_id": make_shelf_id(book_id, None),
-                    "chapters": chapters,
-                }
-            )
+        volumes.extend(_discover_original_versions(original, book_id))
 
     vol_root = ms / "volumes"
     if vol_root.is_dir():
@@ -101,7 +138,6 @@ def discover_volumes(book_path: Path, book_id: str) -> list[dict]:
                 {
                     **meta,
                     "dir": child,
-                    "shelf_id": make_shelf_id(book_id, str(meta.get("id") or child.name)),
                     "chapters": chapters,
                     "kind": kind,
                     "kind_label": KIND_LABEL.get(kind, kind),
@@ -126,7 +162,6 @@ def discover_volumes(book_path: Path, book_id: str) -> list[dict]:
                 "order": 50 if legacy_kind == "continue" else 60,
                 "parent_book": book_id,
                 "dir": legacy,
-                "shelf_id": make_shelf_id(book_id, legacy_kind),
                 "chapters": chapters,
                 "legacy": True,
             }
@@ -146,25 +181,12 @@ def discover_volumes(book_path: Path, book_id: str) -> list[dict]:
 
 def resolve_volume(book_path: Path, book_id: str, volume_id: str | None) -> dict | None:
     want = volume_id or "original"
-    for vol in discover_volumes(book_path, book_id):
-        if vol.get("id") == want or (want == "original" and vol.get("kind") == "original"):
+    vols = discover_volumes(book_path, book_id)
+    for vol in vols:
+        if vol.get("id") == want:
             return vol
+    if want == "original":
+        originals = [v for v in vols if v.get("kind") == "original"]
+        if originals:
+            return originals[0]
     return None
-
-
-def chapter_heading(path: Path) -> str:
-    text = path.read_text(encoding="utf-8", errors="replace")
-    body = strip_front_matter(text)
-    for line in body.splitlines():
-        line = line.strip()
-        if line.startswith("# "):
-            return line[2:].strip()
-    return parse_title_from_name(path.name)
-
-
-def strip_front_matter(text: str) -> str:
-    if text.startswith("---"):
-        parts = text.split("---", 2)
-        if len(parts) >= 3:
-            return parts[2].lstrip("\n")
-    return text

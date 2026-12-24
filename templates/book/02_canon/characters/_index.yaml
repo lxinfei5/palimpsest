@@ -1,3 +1,4 @@
+# Derived index from 02_canon/characters/<slug>.yaml (run `palimpsest validate <id> --sync-index` to refresh)
 book_id: "{{BOOK_ID}}"
 updated_at: null
 characters: []

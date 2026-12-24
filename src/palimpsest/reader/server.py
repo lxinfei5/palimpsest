@@ -1,4 +1,4 @@
-"""Local HTTP server & API for Palimpsest Web GUI workbench."""
+"""Local HTTP server & API for Palimpsest Web Workbench (supports --read-only mode)."""
 
 from __future__ import annotations
 
@@ -10,12 +10,26 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
+from palimpsest import __version__
 from palimpsest.books import create_book, iter_books, load_yaml, require_book
-from palimpsest.check import check_book, format_report as format_check_report
+from palimpsest.canon import (
+    canon_counts,
+    load_all_lore,
+    load_character_states,
+    load_characters,
+    load_conflicts,
+    load_extras,
+    load_open_threads,
+    load_relationships,
+    load_timeline,
+    strip_internal_keys,
+)
+from palimpsest.chapters import parse_front_matter
+from palimpsest.check import DEFAULT_THREAD_WINDOW, check_book, format_report as format_check_report
 from palimpsest.context import DEFAULT_MAX_CHARS, assemble_context
-from palimpsest.export.epub import export_epub
-from palimpsest.export.st import export_st
-from palimpsest.quality import check_quality, format_report as format_quality_report, parse_front_matter
+from palimpsest.export.epub import build_epub_bytes, export_epub
+from palimpsest.export.st import build_st_payloads, export_st
+from palimpsest.quality import check_quality, format_report as format_quality_report
 from palimpsest.validate import validate_book
 from palimpsest.volumes import (
     chapter_heading,
@@ -25,28 +39,24 @@ from palimpsest.volumes import (
 )
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+VALID_ST_TYPES = frozenset({"lore", "writer"})
 
 
 def _json_bytes(payload: object) -> bytes:
     return json.dumps(payload, ensure_ascii=False, indent=2, default=str).encode("utf-8")
 
 
-def _read_lore_dir(dir_path: Path) -> list[dict]:
-    if not dir_path.is_dir():
-        return []
-    items: list[dict] = []
-    for file in sorted(dir_path.glob("*.yaml")):
-        if file.name.startswith("_"):
-            continue
-        data = load_yaml(file)
-        if data:
-            data.setdefault("id", file.stem)
-            data.setdefault("_file", file.name)
-            items.append(data)
-    return items
+def _safe_int(raw: str | None, default: int, *, lo: int = 1, hi: int = 500_000) -> int | None:
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        val = int(str(raw).strip())
+    except ValueError:
+        return None
+    return max(lo, min(hi, val))
 
 
-def build_handler(root: Path):
+def build_handler(root: Path, *, read_only: bool = False):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args) -> None:
             sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
@@ -71,9 +81,20 @@ def build_handler(root: Path):
                 if length <= 0:
                     return {}
                 raw = self.rfile.read(length).decode("utf-8")
-                return json.loads(raw) if raw.strip() else {}
+                data = json.loads(raw) if raw.strip() else {}
+                return data if isinstance(data, dict) else {}
             except Exception:
                 return {}
+
+        def _require_book_or_error(self, book_id: str) -> Path | None:
+            try:
+                return require_book(root, book_id)
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc)})
+                return None
+            except FileNotFoundError:
+                self._send_json(404, {"error": f"book not found: {book_id}"})
+                return None
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
@@ -87,10 +108,14 @@ def build_handler(root: Path):
             parsed = urlparse(self.path)
             path = unquote(parsed.path)
             qs = parse_qs(parsed.query)
+            if not path.startswith("/api/"):
+                self._send_json(404, {"error": "not found"})
+                return
+            if read_only:
+                self._send_json(403, {"error": "server is running in read-only mode"})
+                return
             body = self._read_body_json()
-            if path.startswith("/api/"):
-                return self._api_post(path, qs, body)
-            self._send_json(404, {"error": "not found"})
+            self._api_post(path, qs, body)
 
         def _static(self, path: str) -> None:
             rel = "index.html" if path in {"/", "/index.html"} else path.lstrip("/")
@@ -109,6 +134,11 @@ def build_handler(root: Path):
         def _api_get(self, path: str, qs: dict) -> None:
             parts = path.strip("/").split("/")
 
+            # GET /api/config
+            if path == "/api/config":
+                self._send_json(200, {"read_only": read_only, "version": __version__})
+                return
+
             # GET /api/books
             if path == "/api/books":
                 books = []
@@ -125,7 +155,6 @@ def build_handler(root: Path):
                                     "kind": v.get("kind"),
                                     "kind_label": v.get("kind_label"),
                                     "order": v.get("order"),
-                                    "shelf_id": v.get("shelf_id"),
                                     "chapter_count": v.get("chapter_count"),
                                 }
                                 for v in vols
@@ -135,60 +164,65 @@ def build_handler(root: Path):
                 self._send_json(200, {"books": books})
                 return
 
-            # GET /api/download/<book_id>/epub/<vol>
+            # GET /api/download/<book_id>/epub/<vol> (strictly read-only; builds in memory if not exported)
             if len(parts) == 5 and parts[0] == "api" and parts[1] == "download" and parts[3] == "epub":
                 book_id = parts[2]
                 vol_id = parts[4]
-                try:
-                    bpath = require_book(root, book_id)
-                except FileNotFoundError:
-                    self._send_json(404, {"error": "book not found"})
+                bpath = self._require_book_or_error(book_id)
+                if bpath is None:
                     return
-                epub_path = bpath / "07_export" / "epub" / f"{book_id}-{vol_id}.epub"
-                if not epub_path.is_file():
-                    try:
-                        export_epub(bpath, book_id, vol_id)
-                    except Exception as e:
-                        self._send_json(404, {"error": f"epub not found and export failed: {e}"})
-                        return
+                vol = resolve_volume(bpath, book_id, vol_id)
+                if vol is None:
+                    self._send_json(404, {"error": f"volume not found: {vol_id}"})
+                    return
+                resolved_vol_id = str(vol.get("id") or vol_id)
+                filename = f"{book_id}-{resolved_vol_id}.epub"
+                epub_path = bpath / "07_export" / "epub" / filename
                 if epub_path.is_file():
-                    headers = {"Content-Disposition": f'attachment; filename="{epub_path.name}"'}
-                    self._send(200, epub_path.read_bytes(), "application/epub+zip", headers)
-                    return
-                self._send_json(404, {"error": "file not found"})
+                    payload = epub_path.read_bytes()
+                else:
+                    try:
+                        filename, payload = build_epub_bytes(bpath, book_id, resolved_vol_id)
+                    except Exception as exc:
+                        self._send_json(404, {"error": f"epub generation failed: {exc}"})
+                        return
+                headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
+                self._send(200, payload, "application/epub+zip", headers)
                 return
 
-            # GET /api/download/<book_id>/st/<type> (lore | writer)
+            # GET /api/download/<book_id>/st/<type> (whitelisted to lore | writer; strictly read-only)
             if len(parts) == 5 and parts[0] == "api" and parts[1] == "download" and parts[3] == "st":
                 book_id = parts[2]
                 st_type = parts[4]
-                try:
-                    bpath = require_book(root, book_id)
-                except FileNotFoundError:
-                    self._send_json(404, {"error": "book not found"})
+                if st_type not in VALID_ST_TYPES:
+                    self._send_json(400, {"error": f"invalid st export type: {st_type!r} (expected lore or writer)"})
+                    return
+                bpath = self._require_book_or_error(book_id)
+                if bpath is None:
                     return
                 filename = f"{book_id}-{st_type}.json"
                 st_path = bpath / "07_export" / "st" / filename
-                if not st_path.is_file():
-                    try:
-                        export_st(bpath, book_id)
-                    except Exception as e:
-                        self._send_json(404, {"error": f"export failed: {e}"})
-                        return
                 if st_path.is_file():
-                    headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
-                    self._send(200, st_path.read_bytes(), "application/json; charset=utf-8", headers)
-                    return
-                self._send_json(404, {"error": "file not found"})
+                    payload_bytes = st_path.read_bytes()
+                else:
+                    try:
+                        lore_payload, writer_payload = build_st_payloads(bpath, book_id)
+                        chosen = lore_payload if st_type == "lore" else writer_payload
+                        payload_bytes = (
+                            json.dumps(chosen, ensure_ascii=False, indent=2) + "\n"
+                        ).encode("utf-8")
+                    except Exception as exc:
+                        self._send_json(500, {"error": f"st export failed: {exc}"})
+                        return
+                headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
+                self._send(200, payload_bytes, "application/json; charset=utf-8", headers)
                 return
 
             # Book-scoped endpoints: /api/books/<id>/...
             if len(parts) >= 3 and parts[0] == "api" and parts[1] == "books":
                 book_id = parts[2]
-                try:
-                    bpath = require_book(root, book_id)
-                except FileNotFoundError:
-                    self._send_json(404, {"error": f"book not found: {book_id}"})
+                bpath = self._require_book_or_error(book_id)
+                if bpath is None:
                     return
 
                 # GET /api/books/<id>/overview
@@ -200,21 +234,15 @@ def build_handler(root: Path):
                     if state_file.is_file():
                         agent_state = state_file.read_text(encoding="utf-8", errors="replace")
 
-                    # canon counts
-                    chars_index = load_yaml(bpath / "02_canon" / "characters" / "_index.yaml")
-                    char_count = len(chars_index.get("characters") or [])
-                    locs_count = len(list((bpath / "02_canon" / "locations").glob("*.yaml")))
-                    rules_count = len(list((bpath / "02_canon" / "rules").glob("*.yaml")))
-                    items_count = len(list((bpath / "02_canon" / "items").glob("*.yaml")))
-
-                    # continuity counts
-                    cstates = load_yaml(bpath / "03_continuity" / "character_states.yaml")
+                    ccounts = canon_counts(bpath)
+                    cstates, _ = load_character_states(bpath)
                     cstate_count = len(cstates.get("states") or [])
-                    threads = load_yaml(bpath / "03_continuity" / "open_threads.yaml")
-                    thread_list = threads.get("threads") or []
-                    open_thread_count = sum(1 for t in thread_list if t.get("status") == "open")
+                    threads_doc, _ = load_open_threads(bpath)
+                    thread_list = threads_doc.get("threads") or []
+                    open_thread_count = sum(
+                        1 for t in thread_list if isinstance(t, dict) and t.get("status") == "open"
+                    )
 
-                    # word / char stats across manuscript
                     total_chars = 0
                     for vol in vols:
                         for ch in vol.get("chapters") or []:
@@ -231,10 +259,7 @@ def build_handler(root: Path):
                                 "volumes": len(vols),
                                 "total_chapters": sum(v.get("chapter_count", 0) for v in vols),
                                 "total_chars": total_chars,
-                                "characters": char_count,
-                                "locations": locs_count,
-                                "rules": rules_count,
-                                "items": items_count,
+                                **ccounts,
                                 "character_states": cstate_count,
                                 "open_threads": open_thread_count,
                                 "total_threads": len(thread_list),
@@ -260,7 +285,6 @@ def build_handler(root: Path):
                                     "kind": v.get("kind"),
                                     "kind_label": v.get("kind_label"),
                                     "order": v.get("order"),
-                                    "shelf_id": v.get("shelf_id"),
                                     "chapters": [
                                         {
                                             "file": p.name,
@@ -280,15 +304,15 @@ def build_handler(root: Path):
                 if len(parts) == 6 and parts[3] == "chapters":
                     volume_id = parts[4]
                     filename = parts[5]
-                    if "/" in filename or filename.startswith("."):
+                    if "/" in filename or "\\" in filename or ".." in filename or filename.startswith("."):
                         self._send_json(400, {"error": "bad filename"})
                         return
                     vol = resolve_volume(bpath, book_id, volume_id)
                     if not vol:
                         self._send_json(404, {"error": "volume not found"})
                         return
-                    chapter = vol["dir"] / filename
-                    if not chapter.is_file() or chapter.suffix.lower() != ".md":
+                    chapter = (vol["dir"] / filename).resolve()
+                    if chapter.parent != vol["dir"].resolve() or not chapter.is_file() or chapter.suffix.lower() != ".md":
                         self._send_json(404, {"error": "chapter not found"})
                         return
                     raw = chapter.read_text(encoding="utf-8", errors="replace")
@@ -314,51 +338,35 @@ def build_handler(root: Path):
                 # GET /api/books/<id>/canon
                 if len(parts) == 4 and parts[3] == "canon":
                     char_index = load_yaml(bpath / "02_canon" / "characters" / "_index.yaml")
-                    char_files = list((bpath / "02_canon" / "characters").glob("*.yaml"))
-                    characters = []
-                    for cf in sorted(char_files):
-                        if cf.name.startswith("_"):
-                            continue
-                        card = load_yaml(cf)
-                        if card:
-                            card.setdefault("id", cf.stem)
-                            characters.append(card)
-
-                    extras = load_yaml(bpath / "02_canon" / "characters" / "_extras.yaml")
-                    relationships_file = bpath / "02_canon" / "characters" / "_relationships.md"
-                    relationships = relationships_file.read_text(encoding="utf-8", errors="replace") if relationships_file.is_file() else ""
-
-                    locations = _read_lore_dir(bpath / "02_canon" / "locations")
-                    rules = _read_lore_dir(bpath / "02_canon" / "rules")
-                    items = _read_lore_dir(bpath / "02_canon" / "items")
-                    factions = _read_lore_dir(bpath / "02_canon" / "factions")
-                    glossary = _read_lore_dir(bpath / "02_canon" / "glossary")
-
-                    timeline_data = load_yaml(bpath / "02_canon" / "timeline" / "events.yaml")
+                    characters = [strip_internal_keys(c) for c in load_characters(bpath)]
+                    extras = load_extras(bpath)
+                    relationships = load_relationships(bpath)
+                    lore = load_all_lore(bpath)
+                    timeline = load_timeline(bpath)
 
                     self._send_json(
                         200,
                         {
                             "index": char_index,
                             "characters": characters,
-                            "extras": extras.get("characters") or [],
+                            "extras": extras,
                             "relationships": relationships,
-                            "locations": locations,
-                            "rules": rules,
-                            "items": items,
-                            "factions": factions,
-                            "glossary": glossary,
-                            "timeline": timeline_data.get("events") or [],
+                            "locations": [strip_internal_keys(x) for x in lore["locations"]],
+                            "rules": [strip_internal_keys(x) for x in lore["rules"]],
+                            "items": [strip_internal_keys(x) for x in lore["items"]],
+                            "factions": [strip_internal_keys(x) for x in lore["factions"]],
+                            "glossary": [strip_internal_keys(x) for x in lore["glossary"]],
+                            "timeline": timeline,
                         },
                     )
                     return
 
                 # GET /api/books/<id>/continuity
                 if len(parts) == 4 and parts[3] == "continuity":
-                    cstates = load_yaml(bpath / "03_continuity" / "character_states.yaml")
-                    threads = load_yaml(bpath / "03_continuity" / "open_threads.yaml")
-                    conflicts_file = bpath / "03_continuity" / "conflicts.md"
-                    conflicts = conflicts_file.read_text(encoding="utf-8", errors="replace") if conflicts_file.is_file() else ""
+                    vol_arg = qs.get("volume", [None])[0] or None
+                    cstates, _ = load_character_states(bpath, volume=vol_arg)
+                    threads, _ = load_open_threads(bpath, volume=vol_arg)
+                    conflicts, _ = load_conflicts(bpath, volume=vol_arg)
 
                     self._send_json(
                         200,
@@ -376,8 +384,15 @@ def build_handler(root: Path):
                     outline_dir = bpath / "04_outline"
                     files = []
                     if outline_dir.is_dir():
-                        for f in sorted(outline_dir.glob("*.md")):
-                            files.append({"file": f.name, "title": f.stem, "content": f.read_text(encoding="utf-8", errors="replace")})
+                        for f in sorted(outline_dir.rglob("*.md")):
+                            rel = f.relative_to(outline_dir).as_posix()
+                            files.append(
+                                {
+                                    "file": rel,
+                                    "title": f.stem,
+                                    "content": f.read_text(encoding="utf-8", errors="replace"),
+                                }
+                            )
                     self._send_json(200, {"files": files})
                     return
 
@@ -389,7 +404,9 @@ def build_handler(root: Path):
                         for f in sorted(sessions_dir.glob("*.md"), reverse=True):
                             if f.name == "TEMPLATE.md":
                                 continue
-                            sessions.append({"file": f.name, "content": f.read_text(encoding="utf-8", errors="replace")})
+                            sessions.append(
+                                {"file": f.name, "content": f.read_text(encoding="utf-8", errors="replace")}
+                            )
                     self._send_json(200, {"sessions": sessions})
                     return
 
@@ -401,12 +418,18 @@ def build_handler(root: Path):
 
                 # GET /api/books/<id>/quality
                 if len(parts) == 4 and parts[3] == "quality":
-                    chapter_arg = qs.get("chapter", [None])[0]
-                    report = check_quality(bpath, book_id, chapter=chapter_arg)
+                    chapter_arg = qs.get("chapter", [None])[0] or None
+                    vol_arg = qs.get("volume", [None])[0] or None
+                    try:
+                        report = check_quality(bpath, book_id, chapter=chapter_arg, volume=vol_arg)
+                    except ValueError as exc:
+                        self._send_json(400, {"error": str(exc)})
+                        return
                     self._send_json(
                         200,
                         {
                             "ok": report.ok,
+                            "volume": report.volume,
                             "chapter_id": report.chapter_id,
                             "kind": report.kind,
                             "source_field": report.source_field,
@@ -415,8 +438,8 @@ def build_handler(root: Path):
                             "words": report.words,
                             "target_min": report.target_min,
                             "target_max": report.target_max,
-                            "brief_path": str(report.brief_path.relative_to(bpath)) if report.brief_path else None,
-                            "session_path": str(report.session_path.relative_to(bpath)) if report.session_path else None,
+                            "brief_path": report.brief_path.relative_to(bpath).as_posix() if report.brief_path else None,
+                            "session_path": report.session_path.relative_to(bpath).as_posix() if report.session_path else None,
                             "errors": report.errors,
                             "warnings": report.warnings,
                             "formatted": format_quality_report(report),
@@ -426,8 +449,16 @@ def build_handler(root: Path):
 
                 # GET /api/books/<id>/check
                 if len(parts) == 4 and parts[3] == "check":
-                    vol_arg = qs.get("volume", [None])[0]
-                    report = check_book(bpath, book_id, volume=vol_arg)
+                    vol_arg = qs.get("volume", [None])[0] or None
+                    win = _safe_int(qs.get("thread_window", [None])[0], DEFAULT_THREAD_WINDOW, lo=1, hi=100)
+                    if win is None:
+                        self._send_json(400, {"error": "invalid thread_window"})
+                        return
+                    try:
+                        report = check_book(bpath, book_id, volume=vol_arg, thread_window=win)
+                    except ValueError as exc:
+                        self._send_json(400, {"error": str(exc)})
+                        return
                     self._send_json(
                         200,
                         {
@@ -437,8 +468,11 @@ def build_handler(root: Path):
                             "chapters_scanned": report.chapters_scanned,
                             "latest_chapter": report.latest_chapter,
                             "thread_chapter": report.thread_chapter,
+                            "thread_window": report.thread_window,
                             "as_of_chapter": report.as_of_chapter,
                             "threads_checked": report.threads_checked,
+                            "evidence_checked": report.evidence_checked,
+                            "evidence_verified": report.evidence_verified,
                             "errors": report.errors,
                             "warnings": report.warnings,
                             "formatted": format_check_report(report),
@@ -448,9 +482,28 @@ def build_handler(root: Path):
 
                 # GET /api/books/<id>/context
                 if len(parts) == 4 and parts[3] == "context":
-                    chapter_arg = qs.get("chapter", [None])[0]
-                    max_chars_arg = int(qs.get("max_chars", [DEFAULT_MAX_CHARS])[0])
-                    pack, warnings = assemble_context(bpath, book_id, chapter=chapter_arg, max_chars=max_chars_arg)
+                    chapter_arg = qs.get("chapter", [None])[0] or None
+                    vol_arg = qs.get("volume", [None])[0] or None
+                    kind_arg = qs.get("kind", ["auto"])[0] or "auto"
+                    if kind_arg not in {"auto", "continue", "rewrite"}:
+                        self._send_json(400, {"error": f"invalid kind: {kind_arg}"})
+                        return
+                    max_chars_arg = _safe_int(qs.get("max_chars", [None])[0], DEFAULT_MAX_CHARS, lo=0, hi=500_000)
+                    if max_chars_arg is None:
+                        self._send_json(400, {"error": "invalid max_chars"})
+                        return
+                    try:
+                        pack, warnings = assemble_context(
+                            bpath,
+                            book_id,
+                            chapter=chapter_arg,
+                            volume=vol_arg,
+                            kind=kind_arg,
+                            max_chars=max_chars_arg,
+                        )
+                    except ValueError as exc:
+                        self._send_json(400, {"error": str(exc)})
+                        return
                     self._send_json(
                         200,
                         {
@@ -477,16 +530,18 @@ def build_handler(root: Path):
                 try:
                     dest = create_book(root, book_id, title or book_id)
                     self._send_json(200, {"ok": True, "id": book_id, "title": title or book_id, "path": str(dest)})
-                except Exception as e:
-                    self._send_json(400, {"error": str(e)})
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
                 return
 
             # POST /api/books/<id>/export/epub
             if len(parts) == 5 and parts[0] == "api" and parts[1] == "books" and parts[3] == "export" and parts[4] == "epub":
                 book_id = parts[2]
-                vol_id = body.get("volume") or qs.get("volume", ["original"])[0]
+                bpath = self._require_book_or_error(book_id)
+                if bpath is None:
+                    return
+                vol_id = str(body.get("volume") or qs.get("volume", ["original"])[0])
                 try:
-                    bpath = require_book(root, book_id)
                     out = export_epub(bpath, book_id, vol_id)
                     self._send_json(
                         200,
@@ -497,15 +552,17 @@ def build_handler(root: Path):
                             "download_url": f"/api/download/{book_id}/epub/{vol_id}",
                         },
                     )
-                except Exception as e:
-                    self._send_json(400, {"error": str(e)})
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
                 return
 
             # POST /api/books/<id>/export/st
             if len(parts) == 5 and parts[0] == "api" and parts[1] == "books" and parts[3] == "export" and parts[4] == "st":
                 book_id = parts[2]
+                bpath = self._require_book_or_error(book_id)
+                if bpath is None:
+                    return
                 try:
-                    bpath = require_book(root, book_id)
                     files = export_st(bpath, book_id)
                     self._send_json(
                         200,
@@ -516,8 +573,8 @@ def build_handler(root: Path):
                             "writer_url": f"/api/download/{book_id}/st/writer",
                         },
                     )
-                except Exception as e:
-                    self._send_json(400, {"error": str(e)})
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
                 return
 
             self._send_json(404, {"error": "unknown api endpoint"})
@@ -525,12 +582,21 @@ def build_handler(root: Path):
     return Handler
 
 
-def serve(root: Path, host: str = "127.0.0.1", port: int = 8765, open_browser: bool = False) -> None:
-    handler = build_handler(root)
+def serve(
+    root: Path,
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    open_browser: bool = False,
+    *,
+    read_only: bool = False,
+) -> None:
+    handler = build_handler(root, read_only=read_only)
     httpd = ThreadingHTTPServer((host, port), handler)
     url = f"http://{host}:{port}/"
+    mode = "read-only" if read_only else "read-write (local)"
     print(f"Palimpsest Workbench  {url}")
     print(f"root                  {root}")
+    print(f"mode                  {mode}")
     print("ctrl-c to stop")
     if open_browser:
         try:

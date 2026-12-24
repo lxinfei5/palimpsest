@@ -1,15 +1,21 @@
-"""Palimpsest command line."""
+"""Palimpsest command line (stdlib argparse, explicit built-in subcommands)."""
 
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
 from palimpsest import __version__
 from palimpsest.books import create_book, iter_books, require_book
+from palimpsest.canon import sync_character_index
+from palimpsest.check import register_cli as register_check
+from palimpsest.context import register_cli as register_context
+from palimpsest.export import register_cli as register_export
+from palimpsest.ingest import register_cli as register_ingest
 from palimpsest.paths import find_root
-from palimpsest.plugins import register_commands
+from palimpsest.quality import register_cli as register_quality
 from palimpsest.validate import validate_book
 
 
@@ -17,11 +23,15 @@ def _root(args: argparse.Namespace) -> Path:
     return find_root(getattr(args, "root", None))
 
 
+def _env_read_only() -> bool:
+    return os.environ.get("PALIMPSEST_READ_ONLY", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def cmd_new(args: argparse.Namespace) -> int:
     dest = create_book(_root(args), args.book_id, args.title)
     print(f"created {dest}")
-    print(f"next: copy source text into {dest / '01_sources' / 'raw'}")
-    print(f'      then ask an agent: 解析 books/{args.book_id}，执行 ingest + parse-characters')
+    print(f"next: palimpsest ingest {args.book_id} /path/to/source.txt")
+    print(f"      then ask an agent: 解析 books/{args.book_id}，执行 parse-characters + parse-world")
     return 0
 
 
@@ -45,6 +55,9 @@ def cmd_validate(args: argparse.Namespace) -> int:
     failed = 0
     for book_id in targets:
         path = require_book(root, book_id)
+        if getattr(args, "sync_index", False):
+            idx_path = sync_character_index(path, book_id=book_id)
+            print(f"{book_id}: synced {idx_path.relative_to(path).as_posix()}")
         errors = validate_book(path)
         if errors:
             failed += 1
@@ -64,13 +77,42 @@ def cmd_path(args: argparse.Namespace) -> int:
 def cmd_serve(args: argparse.Namespace) -> int:
     from palimpsest.reader.server import serve
 
+    read_only = bool(getattr(args, "read_only", False)) or _env_read_only()
     serve(
         _root(args),
         host=args.host,
         port=args.port,
         open_browser=getattr(args, "open_browser", False),
+        read_only=read_only,
     )
     return 0
+
+
+def _add_server_options(parser: argparse.ArgumentParser, *, default_open: bool) -> None:
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument(
+        "--read-only",
+        action="store_true",
+        help="disable write endpoints (POST /api/books, disk export); also honors PALIMPSEST_READ_ONLY=1",
+    )
+    if default_open:
+        parser.add_argument(
+            "--no-open",
+            dest="open_browser",
+            action="store_false",
+            default=True,
+            help="do not auto-open browser",
+        )
+    else:
+        parser.add_argument(
+            "--open",
+            dest="open_browser",
+            action="store_true",
+            default=False,
+            help="open in default browser",
+        )
+    parser.set_defaults(func=cmd_serve)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -90,27 +132,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_list = sub.add_parser("list", help="list books")
     p_list.set_defaults(func=cmd_list)
 
-    p_val = sub.add_parser("validate", help="check book structure")
+    p_val = sub.add_parser("validate", help="check book structure, YAML validity, and canon index sync")
     p_val.add_argument("book_id", nargs="?", help="omit to validate every book")
+    p_val.add_argument(
+        "--sync-index",
+        action="store_true",
+        help="regenerate 02_canon/characters/_index.yaml from character cards before validating",
+    )
     p_val.set_defaults(func=cmd_validate)
 
     p_path = sub.add_parser("path", help="print a book's directory")
     p_path.add_argument("book_id")
     p_path.set_defaults(func=cmd_path)
 
-    p_serve = sub.add_parser("serve", help="local manuscript reader and workbench")
-    p_serve.add_argument("--host", default="127.0.0.1")
-    p_serve.add_argument("--port", type=int, default=8765)
-    p_serve.add_argument("--open", dest="open_browser", action="store_true", help="open in default browser")
-    p_serve.set_defaults(func=cmd_serve)
+    p_serve = sub.add_parser("serve", help="local web workbench & reader server")
+    _add_server_options(p_serve, default_open=False)
 
-    p_gui = sub.add_parser("gui", help="launch local web GUI workbench")
-    p_gui.add_argument("--host", default="127.0.0.1")
-    p_gui.add_argument("--port", type=int, default=8765)
-    p_gui.add_argument("--no-open", dest="open_browser", action="store_false", default=True, help="do not auto-open browser")
-    p_gui.set_defaults(func=cmd_serve)
+    p_gui = sub.add_parser("gui", help="alias of `serve --open` (auto-opens browser)")
+    _add_server_options(p_gui, default_open=True)
 
-    register_commands(sub)
+    register_ingest(sub)
+    register_quality(sub)
+    register_context(sub)
+    register_export(sub)
+    register_check(sub)
     return parser
 
 

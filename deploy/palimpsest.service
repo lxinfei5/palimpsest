@@ -4,12 +4,14 @@ After=network.target
 
 [Service]
 Type=simple
-User=ubuntu
-WorkingDirectory=/home/ubuntu/palimpsest
-ExecStart=/home/ubuntu/palimpsest/.venv/bin/palimpsest serve --host 127.0.0.1 --port 8765
+User=palimpsest
+WorkingDirectory=/opt/palimpsest
+# Keep --read-only enabled for any internet-facing demo; remove it for strictly local loopback use.
+ExecStart=/opt/palimpsest/.venv/bin/palimpsest serve --host 127.0.0.1 --port 8765 --read-only
 Restart=always
 RestartSec=5
 Environment=PYTHONUNBUFFERED=1
+Environment=PALIMPSEST_READ_ONLY=1
 
 [Install]
 WantedBy=multi-user.target

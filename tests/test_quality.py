@@ -203,3 +203,65 @@ def test_quality_registered_in_help(capsys: pytest.CaptureFixture[str]):
         main(["--help"])
     assert exc.value.code == 0
     assert "quality" in capsys.readouterr().out
+
+
+def test_quality_strict_source_binding_and_volume_disambiguation(tmp_path: Path):
+    book = _mini_book(
+        tmp_path,
+        chapter_md=_continue_chapter(ident="c001", kind="continue", source_line="source: c000"),
+        chapter_name="c001.md",
+    )
+    # continue with `source:` instead of `source_after:` must fail
+    rep = check_quality(book, "gate-demo", chapter="c001", volume="continue")
+    assert not rep.ok
+    assert any("source_after" in e for e in rep.errors)
+
+    # Disambiguate original/c001 vs rewrite/c001 via --volume
+    orig = book / "05_manuscript" / "original"
+    orig.mkdir(parents=True)
+    (orig / "c001.md").write_text("---\nid: c001\nkind: original\n---\n\n# c001\n\n原稿。\n", encoding="utf-8")
+
+    rw = book / "05_manuscript" / "volumes" / "rewrite"
+    rw.mkdir(parents=True)
+    (rw / "volume.yaml").write_text("id: rewrite\nkind: rewrite\n", encoding="utf-8")
+    (rw / "c001.md").write_text(
+        "---\nid: c001\nkind: rewrite\nsource_after: c000\n---\n\n# c001\n\n改写错填字段。\n",
+        encoding="utf-8",
+    )
+    rep_rw_bad = check_quality(book, "gate-demo", chapter="c001", volume="rewrite")
+    assert not rep_rw_bad.ok
+    assert any("source or source_chapter" in e for e in rep_rw_bad.errors)
+
+    (rw / "c001.md").write_text(
+        "---\nid: c001\nkind: rewrite\nsource_chapter: c001\n---\n\n# c001\n\n改写正文三十字左右的内容。\n",
+        encoding="utf-8",
+    )
+    # Per-chapter brief overrides default brief
+    briefs = book / "04_outline" / "briefs"
+    briefs.mkdir(parents=True)
+    (briefs / "c001.md").write_text("# c001 改写任务书\n- 目标字数：5–50\n", encoding="utf-8")
+    rep_rw_ok = check_quality(book, "gate-demo", chapter="c001", volume="rewrite")
+    assert rep_rw_ok.ok
+    assert rep_rw_ok.brief_path is not None
+    assert rep_rw_ok.brief_path.name == "c001.md"
+    assert rep_rw_ok.target_min == 5 and rep_rw_ok.target_max == 50
+
+
+def test_find_session_ignores_next_section_preview(tmp_path: Path):
+    # A previous continue session for c010 mentioning "write c011 next" in ## Next must NOT match c011
+    old_session = (
+        "# Session\n- book: gate-demo\n- task: continue\n\n"
+        "## Input\n- c009\n\n## Actions\n- created c010.md\n\n## Open questions\n- none\n\n"
+        "## Next\n- 下一步写 c011\n"
+    )
+    book = _mini_book(
+        tmp_path,
+        chapter_md=_continue_chapter(ident="c011", source_line="source_after: c010"),
+        chapter_name="c011.md",
+        session_md=old_session,
+    )
+    rep = check_quality(book, "gate-demo", chapter="c011")
+    assert rep.ok
+    assert rep.session_path is None
+    assert any("no session log" in w for w in rep.warnings)
+
