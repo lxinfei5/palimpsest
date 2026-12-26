@@ -16,6 +16,7 @@ from palimpsest.export import register_cli as register_export
 from palimpsest.ingest import register_cli as register_ingest
 from palimpsest.paths import find_root
 from palimpsest.quality import register_cli as register_quality
+from palimpsest.research import register_cli as register_research
 from palimpsest.validate import validate_book
 
 
@@ -152,6 +153,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_server_options(p_gui, default_open=True)
 
     register_ingest(sub)
+    register_research(sub)
     register_quality(sub)
     register_context(sub)
     register_export(sub)

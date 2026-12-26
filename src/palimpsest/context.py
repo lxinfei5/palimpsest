@@ -70,6 +70,11 @@ def register_cli(subparsers) -> None:
         action="store_true",
         help="write 01_sources/chunks slices from normalized chapters",
     )
+    parser.add_argument(
+        "--include-research",
+        action="store_true",
+        help="also include L0 archived notes from 01_sources/research/ at priority 7",
+    )
     parser.set_defaults(func=cmd_context)
 
 
@@ -90,6 +95,7 @@ def cmd_context(args: argparse.Namespace) -> int:
         volume=getattr(args, "volume", None),
         kind=getattr(args, "kind", "auto"),
         max_chars=int(getattr(args, "max_chars", DEFAULT_MAX_CHARS)),
+        include_research=bool(getattr(args, "include_research", False)),
     )
     for warning in warnings:
         print(f"warning: {warning}", file=sys.stderr)
@@ -107,6 +113,7 @@ def assemble_context(
     volume: str | None = None,
     kind: str = "auto",
     max_chars: int = DEFAULT_MAX_CHARS,
+    include_research: bool = False,
 ) -> tuple[str, list[str]]:
     """Return (pack_text, warnings). Core priorities 1–4 are never dropped."""
     extra_warnings: list[str] = []
@@ -116,6 +123,7 @@ def assemble_context(
         chapter=chapter,
         volume=volume,
         kind=kind,
+        include_research=include_research,
         warnings=extra_warnings,
     )
     header = _pack_header(book_id, chapter, volume, max_chars)
@@ -130,6 +138,7 @@ def collect_sections(
     chapter: str | None = None,
     volume: str | None = None,
     kind: str = "auto",
+    include_research: bool = False,
     warnings: list[str] | None = None,
 ) -> list[Section]:
     warnings = warnings if warnings is not None else []
@@ -151,6 +160,7 @@ def collect_sections(
     lore_sections = _section_lore(book_path, focus_blob=focus_blob)
     thread_sections = _section_threads(book_path, volume=volume)
     chunk_sections = _section_chunks(book_path)
+    research_sections = _section_research(book_path) if include_research else []
 
     return [
         *system_sections,
@@ -160,6 +170,7 @@ def collect_sections(
         *thread_sections,
         *chapter_sections,
         *chunk_sections,
+        *research_sections,
     ]
 
 
@@ -598,6 +609,20 @@ def _section_chunks(book_path: Path) -> list[Section]:
     out: list[Section] = []
     for path in list_md_chapters(folder):
         section = _add_file(book_path, path, 7, "source chunk", core=False)
+        if section:
+            out.append(section)
+    return out
+
+
+def _section_research(book_path: Path) -> list[Section]:
+    folder = book_path / "01_sources" / "research"
+    if not folder.is_dir():
+        return []
+    out: list[Section] = []
+    for path in sorted(folder.glob("*.md")):
+        if path.name.lower().startswith("readme"):
+            continue
+        section = _add_file(book_path, path, 7, "research note (L0 inert)", core=False)
         if section:
             out.append(section)
     return out

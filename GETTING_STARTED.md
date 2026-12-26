@@ -32,6 +32,9 @@ python3 -m venv .venv
 
 # 2. 用确定性 CLI 摄取本地原稿（清洗编码、自动分章、安全初始化 original，不覆盖已有原稿）
 .venv/bin/palimpsest ingest my-xianxia /path/to/raw.txt
+
+# 3. 可选：按书沙箱归档背景考据资料（需设置 EXA_API_KEY，L0 不可信数据无覆写落盘至 01_sources/research/）
+EXA_API_KEY=... .venv/bin/palimpsest research my-xianxia "19th century maritime fog bells"
 ```
 
 然后对 Coding Agent 说（见 `PHRASES.md`）：
@@ -45,7 +48,7 @@ python3 -m venv .venv
 | 路径 | 含义 |
 |------|------|
 | `00_meta/` | 书目元数据 |
-| `01_sources/` | 原文（raw 只读 / normalized 规范分章 / chunks 检索切片） |
+| `01_sources/` | 原文与背景资料（raw 只读 / normalized 规范分章 / chunks 检索切片 / research L0 考据归档） |
 | `02_canon/` | 正典设定（角色卡为唯一真源，`_index.yaml` 可用 `--sync-index` 派生刷新） |
 | `03_continuity/` | 动态状态与伏笔（支持 `volumes/<vol>/` 分册作用域覆盖） |
 | `04_outline/` | 大纲 / 任务书（支持 `briefs/<chapter>.md` 按章归档） |

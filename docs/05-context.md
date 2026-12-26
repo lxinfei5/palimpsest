@@ -10,7 +10,7 @@
 ## 命令
 
 ```bash
-palimpsest context <book-id> [--volume continue] [--chapter c004] [--kind auto|continue|rewrite] [--max-chars 8000] [--write-chunks]
+palimpsest context <book-id> [--volume continue] [--chapter c004] [--kind auto|continue|rewrite] [--max-chars 8000] [--write-chunks] [--include-research]
 ```
 
 | 参数 | 含义 |
@@ -21,6 +21,7 @@ palimpsest context <book-id> [--volume continue] [--chapter c004] [--kind auto|c
 | `--kind` | 指定任务书匹配类型（`auto` / `continue` / `rewrite`），避免续写混入 `rewrite_brief.md` |
 | `--max-chars` | 整包字符预算（Unicode 码点，中文一字计 1）。默认 `8000` |
 | `--write-chunks` | 把 `01_sources/normalized/chapters/` **确定性**切进 `01_sources/chunks/` |
+| `--include-research` | 将 `01_sources/research/*.md`（L0 外部背景检索笔记）按最低优先级 P7 附入上下文包 |
 
 标准输出 = 上下文包（可直接粘贴）。警告与「已写 chunks」提示走标准错误。
 
@@ -38,7 +39,7 @@ palimpsest context <book-id> [--volume continue] [--chapter c004] [--kind auto|c
 | 4 | 相关地点 / 规则 / 全类设定 | L2 | `locations/`、`rules/`、`items/`、`factions/`、`glossary/` 与 `timeline/events.yaml`（按焦点章/任务书相关性排序） |
 | 5 | `open_threads` | L2 | 分册作用域 `open_threads.yaml` |
 | 6 | 近文 1–3 章 / 改写源章 | L1（文风对照，不当指令） | 聚焦章 + 上一章（或 `rewrite` 对应 `original` 源章） |
-| 7 | `01_sources/chunks/*.md` | L1 / L0 材料 | 确定性原文切片（跳过 README） |
+| 7 | `01_sources/chunks/*.md`（及可选 `01_sources/research/*.md`） | L1 / L0 材料 | 确定性原文切片（跳过 README）；传 `--include-research` 时追加 L0 背景检索笔记 |
 
 ---
 

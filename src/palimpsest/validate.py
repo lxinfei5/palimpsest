@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 from palimpsest.books import load_yaml_strict
 from palimpsest.canon import LORE_CATEGORIES
-from palimpsest.chapters import display_relpath
+from palimpsest.chapters import display_relpath, parse_front_matter_strict
 from palimpsest.paths import BOOK_ID_RE
 from palimpsest.volumes import discover_volumes
 
@@ -15,6 +16,7 @@ VALID_RATINGS = frozenset({"sfw", "nsfw", "unrated"})
 VALID_TIERS = frozenset({"S", "A", "B", "C"})
 VALID_THREAD_STATUSES = frozenset({"open", "paid-off", "abandoned"})
 VALID_VOLUME_KINDS = frozenset({"original", "continue", "side", "rewrite"})
+SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def _check_evidence_shape(raw: object, rel: str, errors: list[str]) -> None:
@@ -69,6 +71,9 @@ def validate_book(book_path: Path) -> list[str]:
     ):
         if not (book_path / required).exists():
             errors.append(f"missing path: {required}")
+
+    # Research notes under 01_sources/research/ (L0 inert external data)
+    _validate_research_notes(book_path, errors)
 
     # Characters: <slug>.yaml is the sole source of truth; _index.yaml must stay in sync.
     chars_dir = book_path / "02_canon" / "characters"
@@ -224,3 +229,45 @@ def validate_book(book_path: Path) -> list[str]:
     if len(ids) != len(set(ids)):
         errors.append(f"duplicate volume ids: {ids}")
     return errors
+
+
+def _validate_research_notes(book_path: Path, errors: list[str]) -> None:
+    research_dir = book_path / "01_sources" / "research"
+    if not research_dir.is_dir():
+        return
+    for path in sorted(research_dir.glob("*.md")):
+        if path.name.lower().startswith("readme"):
+            continue
+        rel = display_relpath(path, book_path)
+        text = path.read_text(encoding="utf-8", errors="replace")
+        fm, err = parse_front_matter_strict(text)
+        if err:
+            errors.append(f"{rel}: {err}")
+            continue
+        if not fm:
+            errors.append(f"{rel}: missing YAML front matter")
+            continue
+        if str(fm.get("kind") or "").strip() != "research":
+            errors.append(f"{rel}: research note kind must be 'research'")
+        if str(fm.get("trust_level") or "").strip() != "L0":
+            errors.append(f"{rel}: research note trust_level must be 'L0'")
+        if fm.get("inert_data") is not True:
+            errors.append(f"{rel}: research note must set inert_data: true")
+        for field in ("provider", "query", "retrieved_at"):
+            if not str(fm.get(field) or "").strip():
+                errors.append(f"{rel}: missing {field}")
+        sha = str(fm.get("sha256") or "").strip()
+        if not SHA256_HEX_RE.match(sha):
+            errors.append(f"{rel}: invalid or missing sha256 digest")
+        sources = fm.get("sources")
+        if sources is not None:
+            if not isinstance(sources, list):
+                errors.append(f"{rel}: sources must be a list")
+            else:
+                for idx, row in enumerate(sources, start=1):
+                    if not isinstance(row, dict):
+                        errors.append(f"{rel}: sources[{idx}] must be a mapping")
+                        continue
+                    row_sha = str(row.get("sha256") or "").strip()
+                    if not SHA256_HEX_RE.match(row_sha):
+                        errors.append(f"{rel}: sources[{idx}] invalid or missing sha256")

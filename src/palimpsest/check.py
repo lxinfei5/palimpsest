@@ -522,6 +522,15 @@ def _build_source_index(book: Path, volumes: list[dict]) -> dict[str, list[str]]
         add("full.md", body)
         add("full", body)
 
+    research_dir = book / "01_sources" / "research"
+    if research_dir.is_dir():
+        for path in sorted(research_dir.glob("*.md")):
+            if path.name.lower().startswith("readme"):
+                continue
+            body = strip_front_matter(path.read_text(encoding="utf-8", errors="replace"))
+            add(f"research/{path.stem}", body)
+            add(f"01_sources/research/{path.name}", body)
+
     return index
 
 
