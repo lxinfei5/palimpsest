@@ -36,7 +36,16 @@ def load_yaml(path: Path) -> dict:
     return data
 
 
-def create_book(root: Path, book_id: str, title: str | None = None) -> Path:
+def create_book(
+    root: Path,
+    book_id: str,
+    title: str | None = None,
+    *,
+    presets: list[str] | None = None,
+    extends: list[str] | None = None,
+    fandom: str | None = None,
+    au_premise: str | None = None,
+) -> Path:
     book_id = validate_book_id(book_id)
     dest = book_dir(root, book_id)
     if dest.exists():
@@ -44,6 +53,21 @@ def create_book(root: Path, book_id: str, title: str | None = None) -> Path:
     src = template_dir(root)
     if not src.is_dir():
         raise FileNotFoundError(f"missing template: {src}")
+
+    # Validate presets & upstream references before touching disk so failures stay atomic.
+    from palimpsest.presets import apply_preset, load_preset, parse_preset_args
+
+    normalized_presets = parse_preset_args(presets)
+    if (extends or fandom or au_premise) and "fanwork" not in normalized_presets:
+        normalized_presets.append("fanwork")
+    for pid in normalized_presets:
+        load_preset(root, pid)
+    for raw_ref in extends or []:
+        ref_id = validate_book_id(str(raw_ref).strip())
+        if ref_id == book_id:
+            raise ValueError(f"canon_refs cannot reference self: {book_id}")
+        require_book(root, ref_id)
+
     shutil.copytree(src, dest)
     created = utc_now()
     display = title or book_id
@@ -60,6 +84,16 @@ def create_book(root: Path, book_id: str, title: str | None = None) -> Path:
             .replace("{{BOOK_TITLE}}", display)
             .replace("{{CREATED_AT}}", created),
             encoding="utf-8",
+        )
+
+    for idx, pid in enumerate(normalized_presets):
+        apply_preset(
+            root,
+            dest,
+            pid,
+            extends=extends if idx == 0 or pid == "fanwork" else None,
+            fandom=fandom if pid == "fanwork" else None,
+            au_premise=au_premise if pid == "fanwork" else None,
         )
     return dest
 

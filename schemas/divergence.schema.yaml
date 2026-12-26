@@ -1,0 +1,22 @@
+# books/<id>/02_canon/divergence.yaml
+# 同人 / AU 显式分叉账本（区分有意 AU 改动与无意 OOC）
+
+book_id: string
+fandom: string                 # 原作名称（选填）
+base_timeline_point: string    # 分叉时间锚点，如 "c003 结尾" / "第三卷末"
+au_premise: string             # 一句话概括 AU 核心前提
+
+overrides:
+  - id: string                 # div-01
+    target: string             # 受影响对象，如 "character/shen-wanchao" 或 "rule/bell-before-fog"
+    canonical: string          # 原作正典事实
+    divergent: string          # 本书改写后的事实（必填）
+    reason: string             # 改写意图
+    scope: string              # 适用范围，如 "全书" / "continue"
+    evidence:                  # 可选：若引用上游正典出处（如 "harbor-bell/c001"）
+      - ref: string
+        quote: string
+        confidence: high|medium|low
+
+preserved_rules: [string]      # 原作中必须保留的不可破底线
+oc_roster: [string]            # 本同人原创角色名/别名（纳入 name-drift 白名单）

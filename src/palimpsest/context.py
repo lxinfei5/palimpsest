@@ -7,12 +7,13 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from palimpsest.books import require_book
+from palimpsest.books import load_yaml, require_book
 from palimpsest.canon import (
-    load_all_lore,
     load_character_states,
-    load_characters,
+    load_effective_characters,
+    load_effective_lore,
     load_open_threads,
+    resolve_upstream_books,
 )
 from palimpsest.chapters import display_relpath, normalize_chapter_id, parse_front_matter
 from palimpsest.paths import find_root
@@ -55,9 +56,17 @@ def register_cli(subparsers) -> None:
     )
     parser.add_argument(
         "--kind",
-        choices=("auto", "continue", "rewrite"),
+        choices=("auto", "continue", "rewrite", "dialogue"),
         default="auto",
-        help="task kind for brief selection (default: auto)",
+        help="task kind for brief & prompt selection (default: auto)",
+    )
+    parser.add_argument(
+        "--characters",
+        help="comma-separated character ids/names to pin as core P3 (useful in dialogue mode)",
+    )
+    parser.add_argument(
+        "--scene",
+        help="optional scene premise injected at P2 (useful in dialogue mode)",
     )
     parser.add_argument(
         "--max-chars",
@@ -88,6 +97,9 @@ def cmd_context(args: argparse.Namespace) -> int:
         dest = book_path / "01_sources" / "chunks"
         print(f"wrote {len(written)} chunk file(s) under {dest}", file=sys.stderr)
 
+    raw_chars = getattr(args, "characters", None) or ""
+    pinned_chars = [c.strip() for c in raw_chars.split(",") if c.strip()] if raw_chars else None
+
     pack, warnings = assemble_context(
         book_path,
         book_id,
@@ -96,6 +108,8 @@ def cmd_context(args: argparse.Namespace) -> int:
         kind=getattr(args, "kind", "auto"),
         max_chars=int(getattr(args, "max_chars", DEFAULT_MAX_CHARS)),
         include_research=bool(getattr(args, "include_research", False)),
+        characters=pinned_chars,
+        scene=getattr(args, "scene", None),
     )
     for warning in warnings:
         print(f"warning: {warning}", file=sys.stderr)
@@ -114,6 +128,8 @@ def assemble_context(
     kind: str = "auto",
     max_chars: int = DEFAULT_MAX_CHARS,
     include_research: bool = False,
+    characters: list[str] | None = None,
+    scene: str | None = None,
 ) -> tuple[str, list[str]]:
     """Return (pack_text, warnings). Core priorities 1–4 are never dropped."""
     extra_warnings: list[str] = []
@@ -124,9 +140,11 @@ def assemble_context(
         volume=volume,
         kind=kind,
         include_research=include_research,
+        characters=characters,
+        scene=scene,
         warnings=extra_warnings,
     )
-    header = _pack_header(book_id, chapter, volume, max_chars)
+    header = _pack_header(book_id, chapter, volume, max_chars, kind=kind, characters=characters)
     pack, cut_warnings = apply_budget_sections(header, sections, max_chars)
     return pack, extra_warnings + cut_warnings
 
@@ -139,6 +157,8 @@ def collect_sections(
     volume: str | None = None,
     kind: str = "auto",
     include_research: bool = False,
+    characters: list[str] | None = None,
+    scene: str | None = None,
     warnings: list[str] | None = None,
 ) -> list[Section]:
     warnings = warnings if warnings is not None else []
@@ -151,12 +171,23 @@ def collect_sections(
     )
     resolved_kind = _resolve_task_kind(kind, focus_vol_kind, volumes)
 
-    system_sections = _section_system(book_path)
-    brief_sections = _section_briefs(book_path, chapter=chapter, kind=resolved_kind)
+    system_sections = _section_system(book_path, kind=resolved_kind)
+    brief_sections = _section_briefs(book_path, chapter=chapter, kind=resolved_kind, scene=scene)
+    divergence_sections = _section_divergence(book_path)
 
-    focus_blob = "\n".join(s.text for s in (*brief_sections, *chapter_sections))
+    focus_parts = [s.text for s in (*brief_sections, *divergence_sections, *chapter_sections)]
+    if scene:
+        focus_parts.append(scene)
+    if characters:
+        focus_parts.extend(characters)
+    focus_blob = "\n".join(focus_parts)
 
-    char_sections = _section_characters(book_path, volume=volume, focus_blob=focus_blob)
+    char_sections = _section_characters(
+        book_path,
+        volume=volume,
+        focus_blob=focus_blob,
+        pinned=characters,
+    )
     lore_sections = _section_lore(book_path, focus_blob=focus_blob)
     thread_sections = _section_threads(book_path, volume=volume)
     chunk_sections = _section_chunks(book_path)
@@ -165,6 +196,7 @@ def collect_sections(
     return [
         *system_sections,
         *brief_sections,
+        *divergence_sections,
         *char_sections,
         *lore_sections,
         *thread_sections,
@@ -364,15 +396,27 @@ def slice_source_text(
     return slices
 
 
-def _pack_header(book_id: str, chapter: str | None, volume: str | None, max_chars: int) -> str:
+def _pack_header(
+    book_id: str,
+    chapter: str | None,
+    volume: str | None,
+    max_chars: int,
+    *,
+    kind: str = "auto",
+    characters: list[str] | None = None,
+) -> str:
     lines = [
         f"# Context pack · {book_id}",
-        "priorities: 1 system · 2 brief · 3 S/A + states · 4 lore · 5 threads · 6 chapters · 7 chunks",
+        "priorities: 1 system · 2 brief/divergence · 3 S/A + states · 4 lore · 5 threads · 6 chapters · 7 chunks",
     ]
+    if kind and kind != "auto":
+        lines.append(f"task-kind: {kind}")
     if volume:
         lines.append(f"focus-volume: {volume}")
     if chapter:
         lines.append(f"focus-chapter: {normalize_chapter_id(chapter)}")
+    if characters:
+        lines.append(f"pinned-characters: {', '.join(characters)}")
     lines.append(f"max-chars: {max_chars}")
     return "\n".join(lines)
 
@@ -419,31 +463,73 @@ def _add_file(
 
 
 def _resolve_task_kind(explicit: str, focus_vol_kind: str | None, volumes: list[dict]) -> str:
-    if explicit in {"continue", "rewrite"}:
+    if explicit in {"continue", "rewrite", "dialogue"}:
         return explicit
-    if focus_vol_kind in {"continue", "rewrite"}:
+    if focus_vol_kind in {"continue", "rewrite", "dialogue"}:
         return focus_vol_kind
     for vol in reversed(volumes):
         vk = str(vol.get("kind") or "")
-        if vk in {"continue", "rewrite"}:
+        if vk in {"continue", "rewrite", "dialogue"}:
             return vk
     return "continue"
 
 
-def _section_system(book_path: Path) -> list[Section]:
+def _section_system(book_path: Path, *, kind: str = "continue") -> list[Section]:
+    out: list[Section] = []
     section = _add_file(book_path, book_path / "06_prompts" / "system.md", 1, "system")
-    return [section] if section else []
+    if section:
+        out.append(section)
+    meta = load_yaml(book_path / "00_meta" / "book.yaml")
+    presets = [str(p).lower() for p in (meta.get("presets") or [])]
+    source_type = (
+        str((meta.get("source") or {}).get("type") or "").lower()
+        if isinstance(meta.get("source"), dict)
+        else ""
+    )
+    if "fanwork" in presets or source_type == "fanwork":
+        fw = _add_file(book_path, book_path / "06_prompts" / "fanwork.md", 1, "fanwork rules")
+        if fw:
+            out.append(fw)
+    if kind == "dialogue":
+        dlg = _add_file(book_path, book_path / "06_prompts" / "dialogue.md", 1, "dialogue rules")
+        if dlg:
+            out.append(dlg)
+    return out
 
 
-def _section_briefs(book_path: Path, *, chapter: str | None, kind: str) -> list[Section]:
+def _section_divergence(book_path: Path) -> list[Section]:
+    div = _add_file(book_path, book_path / "02_canon" / "divergence.yaml", 2, "AU divergence ledger", core=True)
+    return [div] if div else []
+
+
+def _section_briefs(
+    book_path: Path,
+    *,
+    chapter: str | None,
+    kind: str,
+    scene: str | None = None,
+) -> list[Section]:
+    out: list[Section] = []
+    if scene and scene.strip():
+        out.append(
+            Section(
+                priority=2,
+                label="dialogue scene premise",
+                relpath="(cli --scene)",
+                text=scene.strip(),
+                core=True,
+                structured=False,
+            )
+        )
     brief = find_brief(book_path, chapter, kind)
     if brief is not None:
         sec = _add_file(book_path, brief, 2, "outline brief")
-        return [sec] if sec else []
+        if sec:
+            out.append(sec)
+        return out
     outline = book_path / "04_outline"
     if not outline.is_dir():
-        return []
-    out: list[Section] = []
+        return out
     for path in sorted(
         p
         for p in outline.iterdir()
@@ -470,23 +556,56 @@ def _card_mentioned(card: dict, focus_blob: str) -> bool:
     return any(k in focus_blob for k in keys)
 
 
+def _card_matches_pinned(card: dict, pinned_lower: set[str]) -> bool:
+    if not pinned_lower:
+        return False
+    for field in ("id", "name"):
+        val = str(card.get(field) or "").strip().lower()
+        if val and val in pinned_lower:
+            return True
+    for alias in card.get("aliases") or []:
+        val = str(alias or "").strip().lower()
+        if val and val in pinned_lower:
+            return True
+    return False
+
+
 def _section_characters(
     book_path: Path,
     *,
     volume: str | None,
     focus_blob: str,
+    pinned: list[str] | None = None,
 ) -> list[Section]:
+    pinned_lower = {p.strip().lower() for p in (pinned or []) if p.strip()}
     relevant: list[Section] = []
     deferred: list[Section] = []
-    for card in load_characters(book_path):
+    for card in load_effective_characters(book_path, include_refs=True):
         tier = str(card.get("tier") or "C").upper()
-        if tier not in SA_TIERS:
+        is_pinned = _card_matches_pinned(card, pinned_lower)
+        if tier not in SA_TIERS and not is_pinned:
             continue
         cpath = card.get("_path")
         if not isinstance(cpath, Path):
             continue
-        is_core = tier == "S" or _card_mentioned(card, focus_blob)
-        sec = _add_file(book_path, cpath, 3, f"character {tier}", core=is_core)
+        source_book = card.get("_source_book")
+        is_core = is_pinned or (tier == "S" and not source_book) or _card_mentioned(card, focus_blob)
+        if source_book:
+            text = cpath.read_text(encoding="utf-8", errors="replace")
+            sec = (
+                Section(
+                    priority=3,
+                    label=f"upstream character {tier} ({source_book}, read-only)",
+                    relpath=f"canon_refs/{source_book}/02_canon/characters/{cpath.name}",
+                    text=text,
+                    core=is_core,
+                    structured=True,
+                )
+                if text.strip()
+                else None
+            )
+        else:
+            sec = _add_file(book_path, cpath, 3, f"character {tier}", core=is_core)
         if sec:
             (relevant if is_core else deferred).append(sec)
 
@@ -499,7 +618,7 @@ def _section_characters(
 
 
 def _section_lore(book_path: Path, *, focus_blob: str) -> list[Section]:
-    lore_by_cat = load_all_lore(book_path)
+    lore_by_cat = load_effective_lore(book_path, include_refs=True)
     relevant: list[Section] = []
     other: list[Section] = []
     for category in LORE_ORDER:
@@ -508,7 +627,23 @@ def _section_lore(book_path: Path, *, focus_blob: str) -> list[Section]:
             if not isinstance(cpath, Path):
                 continue
             is_rel = _card_mentioned(card, focus_blob)
-            sec = _add_file(book_path, cpath, 4, f"lore {category}", core=is_rel)
+            source_book = card.get("_source_book")
+            if source_book:
+                text = cpath.read_text(encoding="utf-8", errors="replace")
+                sec = (
+                    Section(
+                        priority=4,
+                        label=f"upstream lore {category} ({source_book}, read-only)",
+                        relpath=f"canon_refs/{source_book}/02_canon/{category}/{cpath.name}",
+                        text=text,
+                        core=is_rel,
+                        structured=True,
+                    )
+                    if text.strip()
+                    else None
+                )
+            else:
+                sec = _add_file(book_path, cpath, 4, f"lore {category}", core=is_rel)
             if sec:
                 (relevant if is_rel else other).append(sec)
 
@@ -516,6 +651,21 @@ def _section_lore(book_path: Path, *, focus_blob: str) -> list[Section]:
     tl_sec = _add_file(book_path, timeline_path, 4, "lore timeline", core=False)
     if tl_sec:
         other.append(tl_sec)
+    for ref_id, ref_path in resolve_upstream_books(book_path):
+        ref_tl = ref_path / "02_canon" / "timeline" / "events.yaml"
+        if ref_tl.is_file():
+            text = ref_tl.read_text(encoding="utf-8", errors="replace")
+            if text.strip():
+                other.append(
+                    Section(
+                        priority=4,
+                        label=f"upstream timeline ({ref_id}, read-only)",
+                        relpath=f"canon_refs/{ref_id}/02_canon/timeline/events.yaml",
+                        text=text,
+                        core=False,
+                        structured=True,
+                    )
+                )
     return [*relevant, *other]
 
 

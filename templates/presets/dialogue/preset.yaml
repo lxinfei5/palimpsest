@@ -1,0 +1,13 @@
+id: dialogue
+title: "角色对话 / 试戏沙盘"
+summary: "面向角色对戏、台词打磨与人物采访：提供独立的 dialogue 分册、对戏上下文装配与 ST 单角色卡导出，草稿默认不污染正典。"
+source_type: ""
+tags:
+  - dialogue
+  - roleplay
+  - improv
+recommended_workflows:
+  - "palimpsest dialogue init <id> --characters <slug1,slug2> --scene \"<场景前提>\""
+  - "palimpsest dialogue pack <id> --id d001"
+  - "palimpsest export st <id> --all-characters"
+  - "palimpsest extract pack <id> --target voice --from dialogue"

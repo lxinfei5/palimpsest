@@ -1,0 +1,13 @@
+id: fanwork
+title: "同人 / AU / 衍生二创"
+summary: "面向同人文、AU 分叉与跨作品联动：支持显式只读借用上游书正典（canon_refs）与 AU 分叉账本（02_canon/divergence.yaml）。"
+source_type: fanwork
+tags:
+  - fanwork
+  - au
+  - derivative
+recommended_workflows:
+  - "palimpsest new <id> --preset fanwork --extends <upstream-book> --fandom <原作名>"
+  - "palimpsest research <id> \"<原作考据关键词>\""
+  - "palimpsest extract pack <id> --target divergence"
+  - "palimpsest check <id>"

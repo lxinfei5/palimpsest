@@ -7,9 +7,9 @@ from pathlib import Path
 
 import yaml
 
-CHAPTER_PREFIX_RE = re.compile(r"^([crs])(\d+)", re.I)
-CHAPTER_NUM_RE = re.compile(r"^([crs])?(\d+)", re.I)
-CHAPTER_TITLE_RE = re.compile(r"^(?:c|r|s)\d+[_-](.+)$", re.I)
+CHAPTER_PREFIX_RE = re.compile(r"^([crsd])(\d+)", re.I)
+CHAPTER_NUM_RE = re.compile(r"^([crsd])?(\d+)", re.I)
+CHAPTER_TITLE_RE = re.compile(r"^(?:c|r|s|d)\d+[_-](.+)$", re.I)
 WORD_RE = re.compile(r"[A-Za-z0-9]+|[\u4e00-\u9fff]")
 
 

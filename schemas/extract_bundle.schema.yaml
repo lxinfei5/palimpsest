@@ -1,0 +1,79 @@
+# AI 自动抽取候选包（由 `palimpsest extract apply <book-id> <file.yaml>` 消费）
+# 判断归模型，落盘形状与冲突保护归代码；已有正典永不静默覆盖，自动路由到 09_reviews/canon_change_requests.md
+
+schema_version: 1
+book_id: string
+target: characters|world|voice|divergence|continuity|all
+extracted_at: string           # ISO-8601（可选）
+source_refs: [string]          # 本次抽取依据的来源 ref，如 ["c001", "dialogue/d001", "research/20261226-..."]
+
+# 新增或建议更新的角色卡（结构遵循 schemas/character.schema.yaml）
+characters:
+  - id: string                 # lowercase-hyphen slug
+    name: string
+    aliases: [string]
+    tier: S|A|B|C
+    summary: string
+    inferred: boolean
+    evidence:
+      - ref: string
+        quote: string
+        confidence: high|medium|low
+
+# 新增或建议更新的世界观设定卡（category 决定落盘目录）
+lore:
+  - category: locations|factions|items|rules|glossary
+    id: string
+    name: string
+    aliases: [string]
+    kind: string
+    summary: string
+    details: string
+    related: [string]
+    inferred: boolean
+    evidence:
+      - ref: string
+        quote: string
+        confidence: high|medium|low
+
+# 追加到已有角色卡的语料样本（仅追加去重，不覆盖既有语料）
+voice_samples:
+  - character_id: string       # 对应 02_canon/characters/<slug>.yaml
+    quote: string
+    ref: string                # 如 "c001" 或 "dialogue/d001"
+
+# 追加到 02_canon/divergence.yaml 的 AU 分叉项
+divergence:
+  fandom: string
+  base_timeline_point: string
+  au_premise: string
+  overrides:
+    - id: string
+      target: string
+      canonical: string
+      divergent: string
+      reason: string
+  preserved_rules: [string]
+  oc_roster: [string]
+
+# 更新 03_continuity/character_states.yaml（动态状态可演进）
+character_states:
+  as_of_chapter: string
+  states:
+    - id: string
+      location: string
+      emotional: string
+      knowledge: [string]
+      inventory: [string]
+      notes: string
+
+# 更新 03_continuity/open_threads.yaml
+open_threads:
+  threads:
+    - id: string
+      title: string
+      status: open|paid-off|abandoned
+      introduced_in: string
+      must_keep_on_continue: boolean
+      keywords: [string]
+      summary: string

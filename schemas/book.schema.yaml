@@ -29,6 +29,13 @@ defaults:
   target_chapter_words: number
   style_notes: string
 
+presets: [string]              # 可选：已应用的创作预设（original | fanwork | dialogue）
+canon_refs: [string]           # 可选：显式只读借用的上游书 book-id 列表（严禁反写上游）
+fanwork:                       # 可选：同人 / AU 元数据
+  fandom: string
+  au_premise: string
+  crossover: boolean
+
 check:                         # 可选：一致性检查书级配置
   ignore_names: [string]       # 豁免 name-drift 误报的专有名词
 

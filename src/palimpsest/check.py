@@ -12,8 +12,12 @@ from palimpsest.canon import (
     load_all_lore,
     load_character_states,
     load_characters,
+    load_divergence,
+    load_effective_characters,
+    load_effective_lore,
     load_extras,
     load_open_threads,
+    resolve_upstream_books,
 )
 from palimpsest.chapters import (
     chapter_sort_key,
@@ -298,7 +302,7 @@ def _collect_name_sets(book: Path) -> tuple[set[str], set[str], set[str]]:
     lore_names: set[str] = set()
     ignore_names: set[str] = set()
 
-    for card in load_characters(book):
+    for card in load_effective_characters(book, include_refs=True):
         _add_name(char_names, card.get("name"))
         _add_name(char_names, card.get("aliases"))
 
@@ -313,11 +317,19 @@ def _collect_name_sets(book: Path) -> tuple[set[str], set[str], set[str]]:
         _add_name(char_names, extra.get("name"))
         _add_name(char_names, extra.get("aliases"))
 
-    for cards in load_all_lore(book).values():
+    for _ref_id, ref_path in resolve_upstream_books(book):
+        for extra in load_extras(ref_path):
+            _add_name(char_names, extra.get("name"))
+            _add_name(char_names, extra.get("aliases"))
+
+    for cards in load_effective_lore(book, include_refs=True).values():
         for card in cards:
             _add_name(lore_names, card.get("name"))
             _add_name(lore_names, card.get("aliases"))
             _add_name(lore_names, card.get("title"))
+
+    div = load_divergence(book)
+    _add_name(char_names, div.get("oc_roster"))
 
     meta = load_yaml(book / "00_meta" / "book.yaml")
     check_cfg = meta.get("check") if isinstance(meta.get("check"), dict) else {}
@@ -333,6 +345,9 @@ def collect_allowlist(book: Path) -> set[str]:
     return char_names | lore_names | ignore_names
 
 
+_RE_CHAPTER_ORDINAL = re.compile(r"^第[零一二三四五六七八九十百千两]+[章回节卷幕篇部话]$")
+
+
 def is_person_like_name(token: str) -> bool:
     """True for a conservative person-name candidate (CJK 3–4 or Latin First Last)."""
     text = token.strip()
@@ -341,6 +356,8 @@ def is_person_like_name(token: str) -> bool:
     if _RE_LATIN_NAME.fullmatch(text):
         return True
     if not re.fullmatch(r"[\u4e00-\u9fff]{2,4}", text):
+        return False
+    if _RE_CHAPTER_ORDINAL.fullmatch(text):
         return False
     if text in _COMMON_NON_NAMES:
         return False
@@ -531,6 +548,20 @@ def _build_source_index(book: Path, volumes: list[dict]) -> dict[str, list[str]]
             add(f"research/{path.stem}", body)
             add(f"01_sources/research/{path.name}", body)
 
+    # Index read-only upstream books declared in canon_refs as `<ref-book>/<chapter>`
+    for ref_id, ref_path in resolve_upstream_books(book):
+        ref_vols = discover_volumes(ref_path, ref_id)
+        for rvol in ref_vols:
+            for path in rvol.get("chapters") or []:
+                body = strip_front_matter(path.read_text(encoding="utf-8", errors="replace"))
+                cid = normalize_chapter_id(path.name)
+                add(f"{ref_id}/{cid}", body)
+                add(f"{ref_id}/{path.stem.lower()}", body)
+        ref_full = ref_path / "01_sources" / "normalized" / "full.md"
+        if ref_full.is_file():
+            add(f"{ref_id}/full.md", ref_full.read_text(encoding="utf-8", errors="replace"))
+            add(f"{ref_id}/full", ref_full.read_text(encoding="utf-8", errors="replace"))
+
     return index
 
 
@@ -556,9 +587,6 @@ def _check_evidence(report: CheckReport, book: Path, volumes: list[dict]) -> Non
     all_cards: list[dict] = list(load_characters(book))
     for cards in load_all_lore(book).values():
         all_cards.extend(cards)
-
-    if not all_cards:
-        return
 
     for card in all_cards:
         cpath = card.get("_path")
@@ -607,6 +635,36 @@ def _check_evidence(report: CheckReport, book: Path, volumes: list[dict]) -> Non
                 preview = quote if len(quote) <= 36 else quote[:33] + "..."
                 report.warnings.append(
                     f"evidence: {rel} voice_sample not found in {ref}: 「{preview}」"
+                )
+
+    # Also verify optional evidence citations inside 02_canon/divergence.yaml overrides
+    div = load_divergence(book)
+    for idx, row in enumerate(div.get("overrides") or [], start=1):
+        if not isinstance(row, dict):
+            continue
+        for ev in row.get("evidence") or []:
+            if not isinstance(ev, dict):
+                continue
+            report.evidence_checked += 1
+            ref = str(ev.get("ref") or "").strip()
+            quote = str(ev.get("quote") or "").strip()
+            label = f"02_canon/divergence.yaml#overrides[{idx}]"
+            if not ref:
+                report.errors.append(f"evidence: {label} has citation with empty ref")
+                continue
+            targets = _resolve_ref_texts(ref, source_index)
+            if not targets:
+                report.errors.append(f"evidence: {label} ref '{ref}' does not match any chapter or source")
+                continue
+            if not quote:
+                report.warnings.append(f"evidence: {label} ref '{ref}' is missing quote")
+                continue
+            if any(quote_matches_text(quote, text) for text in targets):
+                report.evidence_verified += 1
+            else:
+                preview = quote if len(quote) <= 40 else quote[:37] + "..."
+                report.errors.append(
+                    f"evidence: {label} quote not found in {ref}: 「{preview}」"
                 )
 
 
@@ -691,7 +749,8 @@ def _check_stale_states(
     as_of = data.get("as_of_chapter")
     if as_of:
         report.as_of_chapter = str(as_of).strip()
-    chapters = _ordered_chapters(volumes)
+    state_volumes = volumes if volume else [v for v in volumes if str(v.get("kind") or "") != "dialogue"]
+    chapters = _ordered_chapters(state_volumes)
     if not chapters:
         return
     latest_id = normalize_chapter_id(chapters[-1].name)

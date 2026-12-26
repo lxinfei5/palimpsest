@@ -115,17 +115,33 @@ palimpsest gui
 # 浏览器访问 http://127.0.0.1:8765/
 ```
 
-### 3. 创建、入库并考据你的第一本书
+### 3. 创建、应用预设、入库、AI 自动抽取与角色试戏
 
 ```bash
-# 1. 初始化新书工程
+# 1. 初始化原创书，或基于内置可组合预设一步开同人/试戏书（不靠零散主观习惯）
+palimpsest preset list
 palimpsest new my-book --title "我的第一本小说"
+palimpsest new my-au --title "港铃：海关书吏 AU" \
+  --preset fanwork,dialogue \
+  --extends harbor-bell \
+  --fandom "港铃" \
+  --au-premise "沈晚潮第二年秋调任海关书吏而非留守灯塔"
 
 # 2. 用确定性 CLI 清洗规范化本地原稿（自动拷贝至 raw、分章规范化、初始化 original，永不覆盖已有原稿）
 palimpsest ingest my-book /path/to/your/raw.txt
 
 # 3. 可选：使用 Exa 检索背景考据资料并无覆写归档至 01_sources/research/（L0 不可信外部数据）
 EXA_API_KEY=... palimpsest research my-book "19世纪沿海灯塔雾钟"
+
+# 4. AI 自动抽取闭环：打包防注入原文+Schema 喂给模型，再用确定性 CLI 审校落盘（不静默覆写已有正典）
+palimpsest extract pack my-book --target characters --from original
+palimpsest extract apply my-book bundle.yaml --dry-run
+palimpsest extract apply my-book bundle.yaml
+
+# 5. 可审计角色对话 / 试戏沙盘 + SillyTavern 单角色扮演卡导出
+palimpsest dialogue init my-au --characters shen-wanchao,gu-qingtong --scene "起雾前十分钟在底楼对质旧账本"
+palimpsest dialogue pack my-au --id d001
+palimpsest export st my-au --all-characters
 ```
 
 ### 4. 唤起 Coding Agent 协作
@@ -163,8 +179,11 @@ Agent 会自动按照 [AGENTS.md](./AGENTS.md) 的任务契约抽取 S/A/B 级�
 |---|---|
 | [`cli.py`](./src/palimpsest/cli.py) | 基于 Python 标准库 `argparse` 的命令行入口，显式注册全部内置子命令。 |
 | [`books.py`](./src/palimpsest/books.py) & [`paths.py`](./src/palimpsest/paths.py) | 书籍沙箱创建/发现、严格 `book-id` 路径安全校验与模板实例化。 |
-| [`chapters.py`](./src/palimpsest/chapters.py) & [`volumes.py`](./src/palimpsest/volumes.py) | 统一的 front matter 解析、章节 ID 归一化、分册与版本化原稿（`original/vNNN_...`）发现。 |
-| [`canon.py`](./src/palimpsest/canon.py) | `02_canon/` 单一真源读取、`_index.yaml` 单向派生同步与分册作用域 `03_continuity/` 加载。 |
+| [`presets.py`](./src/palimpsest/presets.py) | 内置可组合预设（`original` / `fanwork` / `dialogue`）、非破坏性叠加与上游只读引用配置。 |
+| [`chapters.py`](./src/palimpsest/chapters.py) & [`volumes.py`](./src/palimpsest/volumes.py) | 统一的 front matter 解析、章节 ID 归一化（`c`/`r`/`s`/`d`）、分册与版本化原稿（`original/vNNN_...`）发现。 |
+| [`canon.py`](./src/palimpsest/canon.py) | `02_canon/` 单一真源读取、显式 `canon_refs` 上游只读借用、`divergence.yaml` 加载、`_index.yaml` 单向同步与分册作用域 `03_continuity/`。 |
+| [`dialogue.py`](./src/palimpsest/dialogue.py) | 可审计角色对话 / 试戏沙盘（`05_manuscript/volumes/dialogue/`）脚手架、列表与对戏上下文打包。 |
+| [`extract.py`](./src/palimpsest/extract.py) | AI 自动抽取确定性闭环：防注入 `extract pack` 备料与原子校验/冲突保护 `extract apply`（冻结正典修改自动路由至 `09_reviews/canon_change_requests.md`）。 |
 | [`ingest.py`](./src/palimpsest/ingest.py) | 确定性本地文本摄取（多编码清洗、自动分章、防覆写初始化原稿与元数据回写）。 |
 | [`research.py`](./src/palimpsest/research.py) | 纯标准库 Exa `/search` 背景检索客户端、L0 不可信数据清洗、SHA-256 摘要与无覆写归档。 |
 | [`validate.py`](./src/palimpsest/validate.py) | 目录结构、YAML 语法、角色卡与 `_index.yaml` 一致性、分册元数据与研究笔记静态校验。 |

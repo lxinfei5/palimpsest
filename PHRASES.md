@@ -48,6 +48,35 @@ S/A 独立 yaml，C 进 _extras，更新 _index 与 relationships。
 导出：palimpsest export st <id>；分册 epub 用 palimpsest export epub <id> --volume continue。
 ```
 
+## 同人 / AU 开书（只读借用原作正典）
+
+```text
+请按 AGENTS.md §5.7 执行：
+1. palimpsest new <fic-id> --title "<同人标题>" --preset fanwork,dialogue --extends <upstream-book-id> --fandom "<原作名>" --au-premise "<AU 一句话前提>"
+2. 补齐 02_canon/divergence.yaml 的 overrides 与 preserved_rules
+3. 跑 palimpsest validate <fic-id> && palimpsest check <fic-id>
+```
+
+## 角色对话 / 试戏沙盘
+
+```text
+请按 AGENTS.md §5.8 在 books/<id> 发起一场试戏：
+1. palimpsest dialogue init <id> --characters <slug1,slug2> --scene "<场景前提>"
+2. palimpsest dialogue pack <id> --id d001 读取上下文
+3. 严格贴合各角色 speech_style 与 voice_samples 写完对白，落盘在 d001，不改写 02_canon
+4. 跑 palimpsest quality <id> --volume dialogue --chapter d001
+```
+
+## AI 自动抽取（原文 / 考据 / 对戏 → 结构化正典）
+
+```text
+请按 AGENTS.md §5.9 执行自动抽取：
+1. 运行 palimpsest extract pack <id> --target <characters|world|voice|divergence|continuity|all> --from <auto|original|dialogue|research>
+2. 严格按包内 Output Schema 生成候选 YAML（附逐字 evidence.quote）并保存为临时 bundle.yaml
+3. 运行 palimpsest extract apply <id> bundle.yaml --dry-run 检查无误后落盘，再跑 palimpsest validate <id> && palimpsest check <id>
+4. 向我汇报新建卡、追加语料，以及路由到 09_reviews/canon_change_requests.md 的冻结正典变更提案
+```
+
 ## 对照（只读）
 
 ```text

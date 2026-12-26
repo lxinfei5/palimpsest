@@ -13,6 +13,7 @@ KIND_LABEL = {
     "continue": "续写",
     "side": "番外",
     "rewrite": "改写",
+    "dialogue": "对话",
 }
 
 
@@ -47,6 +48,16 @@ def book_dir(root: Path, book_id: str) -> Path:
 
 def template_dir(root: Path) -> Path:
     return root / "templates" / "book"
+
+
+def presets_dir(root: Path) -> Path:
+    local = root / "templates" / "presets"
+    if local.is_dir():
+        return local
+    pkg_presets = Path(__file__).resolve().parents[2] / "templates" / "presets"
+    if pkg_presets.is_dir():
+        return pkg_presets
+    return local
 
 
 def validate_book_id(book_id: str) -> str:

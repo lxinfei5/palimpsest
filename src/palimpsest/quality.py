@@ -19,7 +19,9 @@ from palimpsest.chapters import (
 from palimpsest.paths import find_root
 from palimpsest.volumes import discover_volumes
 
-ALLOWED_KINDS = frozenset({"continue", "rewrite"})
+ALLOWED_KINDS = frozenset({"continue", "rewrite", "dialogue"})
+DEFAULT_LATEST_KINDS = frozenset({"continue", "rewrite"})
+VALID_DIALOGUE_CANON_STATUSES = frozenset({"draft", "reviewed", "promoted"})
 REWRITE_SOURCE_FIELDS = ("source", "source_chapter")
 SOURCE_FIELDS = ("source_after", "source", "source_chapter")
 SESSION_HEADINGS = ("Input", "Actions", "Open questions")
@@ -33,9 +35,9 @@ HEADING_RES = {
     for name in SESSION_HEADINGS
 }
 TASK_LINE_RE = re.compile(r"^[-*]\s*task:\s*(\S+)", re.I | re.M)
-CHAPTER_LINE_RE = re.compile(r"^[-*]\s*chapter:\s*([crs]\d+)", re.I | re.M)
+CHAPTER_LINE_RE = re.compile(r"^[-*]\s*chapter:\s*([crsd]\d+)", re.I | re.M)
 ACTIONS_SECTION_RE = re.compile(r"(?ims)^#{1,6}\s+Actions\b(.*?)(?=^#{1,6}\s+|\Z)")
-ANY_CHAPTER_REF_RE = re.compile(r"(?<![a-z0-9])([crs]\d{2,4})(?![a-z0-9])", re.I)
+ANY_CHAPTER_REF_RE = re.compile(r"(?<![a-z0-9])([crsd]\d{2,4})(?![a-z0-9])", re.I)
 NEXT_SECTION_RE = re.compile(r"(?ims)^#{1,6}\s+Next\b.*?(?=^#{1,6}\s+|\Z)")
 
 __all__ = [
@@ -194,6 +196,21 @@ def _validate_source_field(meta: dict, kind: str, report: QualityReport) -> None
             report.errors.append("missing required front matter: source or source_chapter")
         return
 
+    if kind == "dialogue":
+        participants = meta.get("participants")
+        if not isinstance(participants, list) or not [p for p in participants if str(p or "").strip()]:
+            report.errors.append("dialogue chapter requires non-empty front matter list: participants")
+        scene = str(meta.get("scene") or "").strip()
+        if not scene:
+            report.errors.append("dialogue chapter requires front matter: scene")
+        else:
+            report.source_field = "scene"
+            report.source = scene
+        cstat = str(meta.get("canon_status") or "").strip().lower()
+        if cstat and cstat not in VALID_DIALOGUE_CANON_STATUSES:
+            report.errors.append(f"invalid dialogue canon_status: {cstat!r}")
+        return
+
     source_field, source = source_from_meta(meta)
     if not source:
         report.errors.append("missing required front matter: source_after or source chapter")
@@ -278,9 +295,17 @@ def find_brief(book: Path, chapter_id: str | None, kind: str) -> Path | None:
             if direct.is_file():
                 return direct
 
-    default_name = "rewrite_brief.md" if kind == "rewrite" else "continue_brief.md"
-    fallback = outline / default_name
-    return fallback if fallback.is_file() else None
+    if kind == "rewrite":
+        candidates = ["rewrite_brief.md"]
+    elif kind == "dialogue":
+        candidates = ["dialogue_brief.md"]
+    else:
+        candidates = ["continue_brief.md", "fanwork_brief.md"]
+    for name in candidates:
+        fallback = outline / name
+        if fallback.is_file():
+            return fallback
+    return None
 
 
 def find_session_log(book: Path, chapter_id: str, kind: str | None = None) -> Path | None:
@@ -343,7 +368,9 @@ def _latest_continue_rewrite(entries: list[dict], *, explicit_volume: bool = Fal
     if explicit_volume:
         candidates = list(entries)
     else:
-        candidates = [e for e in entries if e["volume_kind"] in ALLOWED_KINDS]
+        candidates = [e for e in entries if e["volume_kind"] in DEFAULT_LATEST_KINDS]
+        if not candidates:
+            candidates = [e for e in entries if e["volume_kind"] in ALLOWED_KINDS]
     if not candidates:
         return None
     candidates.sort(key=lambda e: chapter_sort_key(e["path"].name))
@@ -353,7 +380,12 @@ def _latest_continue_rewrite(entries: list[dict], *, explicit_volume: bool = Fal
 def _apply_brief(book: Path, report: QualityReport, kind: str) -> None:
     brief = find_brief(book, report.chapter_id, kind)
     if brief is None:
-        default_name = "rewrite_brief.md" if kind == "rewrite" else "continue_brief.md"
+        if kind == "rewrite":
+            default_name = "rewrite_brief.md"
+        elif kind == "dialogue":
+            default_name = "dialogue_brief.md"
+        else:
+            default_name = "continue_brief.md"
         report.warnings.append(f"missing brief: 04_outline/{default_name}")
         return
     report.brief_path = brief

@@ -1,0 +1,6 @@
+id: dialogue
+title: "角色对话 / 试戏"
+kind: dialogue
+order: 80
+parent_book: "{{BOOK_ID}}"
+notes: "可审计的角色对戏与采访草稿分册；默认不自动改写 02_canon 与 03_continuity。"

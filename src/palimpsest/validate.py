@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 
 from palimpsest.books import load_yaml_strict
-from palimpsest.canon import LORE_CATEGORIES
+from palimpsest.canon import LORE_CATEGORIES, load_canon_refs
 from palimpsest.chapters import display_relpath, parse_front_matter_strict
 from palimpsest.paths import BOOK_ID_RE
 from palimpsest.volumes import discover_volumes
@@ -15,7 +15,7 @@ VALID_STATUSES = frozenset({"planned", "ingesting", "parsed", "outlining", "writ
 VALID_RATINGS = frozenset({"sfw", "nsfw", "unrated"})
 VALID_TIERS = frozenset({"S", "A", "B", "C"})
 VALID_THREAD_STATUSES = frozenset({"open", "paid-off", "abandoned"})
-VALID_VOLUME_KINDS = frozenset({"original", "continue", "side", "rewrite"})
+VALID_VOLUME_KINDS = frozenset({"original", "continue", "side", "rewrite", "dialogue"})
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -59,6 +59,8 @@ def validate_book(book_path: Path) -> list[str]:
     rating = str(meta.get("content_rating") or "").strip()
     if rating and rating not in VALID_RATINGS:
         errors.append(f"book.yaml invalid content_rating: {rating!r}")
+
+    _validate_book_extensions(book_path, meta, errors)
 
     for required in (
         "01_sources",
@@ -177,6 +179,9 @@ def validate_book(book_path: Path) -> list[str]:
         elif tl.get("events") is not None and not isinstance(tl.get("events"), list):
             errors.append("02_canon/timeline/events.yaml: events must be a list")
 
+    # Optional AU divergence ledger (02_canon/divergence.yaml)
+    _validate_divergence(book_path, errors)
+
     # Continuity files (root + any volume-scoped overrides)
     cont_dir = book_path / "03_continuity"
     if cont_dir.is_dir():
@@ -229,6 +234,75 @@ def validate_book(book_path: Path) -> list[str]:
     if len(ids) != len(set(ids)):
         errors.append(f"duplicate volume ids: {ids}")
     return errors
+
+
+def _validate_book_extensions(book_path: Path, meta: dict, errors: list[str]) -> None:
+    presets = meta.get("presets")
+    if presets is not None:
+        if not isinstance(presets, list) or not all(isinstance(p, str) and p.strip() for p in presets):
+            errors.append("book.yaml presets must be a list of non-empty strings")
+
+    refs = meta.get("canon_refs")
+    if refs is None:
+        return
+    if not isinstance(refs, list):
+        errors.append("book.yaml canon_refs must be a list of book-ids")
+        return
+
+    books_root = book_path.resolve().parent
+    self_id = book_path.resolve().name
+    for idx, raw in enumerate(refs, start=1):
+        ref_id = str(raw or "").strip()
+        if not ref_id or not BOOK_ID_RE.match(ref_id):
+            errors.append(f"book.yaml canon_refs[{idx}] invalid book-id: {raw!r}")
+            continue
+        if ref_id == self_id:
+            errors.append(f"book.yaml canon_refs cannot reference self: {ref_id}")
+            continue
+        ref_dir = (books_root / ref_id).resolve()
+        if ref_dir.parent != books_root or not (ref_dir / "00_meta" / "book.yaml").is_file():
+            errors.append(f"book.yaml canon_refs[{idx}] upstream book not found: {ref_id}")
+
+    # Cycle detection across canon_refs graph
+    stack: list[tuple[Path, list[str]]] = [(book_path.resolve(), [self_id])]
+    while stack:
+        cur_path, trail = stack.pop()
+        for ref_id in load_canon_refs(cur_path):
+            if ref_id in trail:
+                cycle = " -> ".join([*trail, ref_id])
+                errors.append(f"book.yaml circular canon_refs detected: {cycle}")
+                continue
+            nxt = (books_root / ref_id).resolve()
+            if nxt.parent == books_root and (nxt / "00_meta" / "book.yaml").is_file():
+                stack.append((nxt, [*trail, ref_id]))
+
+
+def _validate_divergence(book_path: Path, errors: list[str]) -> None:
+    div_path = book_path / "02_canon" / "divergence.yaml"
+    if not div_path.is_file():
+        return
+    div, err = load_yaml_strict(div_path)
+    if err:
+        errors.append(f"02_canon/divergence.yaml: {err}")
+        return
+    overrides = div.get("overrides")
+    if overrides is not None:
+        if not isinstance(overrides, list):
+            errors.append("02_canon/divergence.yaml: overrides must be a list")
+        else:
+            for idx, row in enumerate(overrides, start=1):
+                if not isinstance(row, dict):
+                    errors.append(f"02_canon/divergence.yaml: overrides[{idx}] must be a mapping")
+                    continue
+                if not str(row.get("target") or "").strip():
+                    errors.append(f"02_canon/divergence.yaml: overrides[{idx}] missing target")
+                if not str(row.get("divergent") or "").strip():
+                    errors.append(f"02_canon/divergence.yaml: overrides[{idx}] missing divergent")
+                _check_evidence_shape(row.get("evidence"), f"02_canon/divergence.yaml#overrides[{idx}]", errors)
+    for list_field in ("preserved_rules", "oc_roster"):
+        val = div.get(list_field)
+        if val is not None and not isinstance(val, list):
+            errors.append(f"02_canon/divergence.yaml: {list_field} must be a list")
 
 
 def _validate_research_notes(book_path: Path, errors: list[str]) -> None:

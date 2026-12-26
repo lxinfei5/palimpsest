@@ -80,17 +80,33 @@ palimpsest gui
 
 > **Local Web Workbench (`palimpsest gui` / `palimpsest serve`)**: Built on Python's stdlib `ThreadingHTTPServer` with zero frontend build step—browse original vs. continuation volumes (Light / Dark / Parchment themes), inspect canon cards with inline source quotes, monitor continuity & open threads, trigger `Validate` / `Quality` / `Check` gates, tune context budgets interactively, and download EPUB or SillyTavern exports.
 
-### 3. Create, Ingest, and Research Your Own Book
+### 3. Create, Preset, Ingest, Extract, and Dialogue
 
 ```bash
-# 1. Initialize a new book sandbox
+# 1. Initialize an original book, or start from composable presets (fanwork + dialogue)
+palimpsest preset list
 palimpsest new my-book --title "My Long-Form Novel"
+palimpsest new my-au --title "Harbor Bell: Customs AU" \
+  --preset fanwork,dialogue \
+  --extends harbor-bell \
+  --fandom "Harbor Bell" \
+  --au-premise "Shen Wanchao takes a customs clerk post instead of staying on the lighthouse"
 
 # 2. Deterministically normalize a local .txt/.md draft (UTF-8/GB18030/Big5, auto-split chapters)
 palimpsest ingest my-book /path/to/raw.txt
 
 # 3. Optional: archive Exa-backed background research as L0 inert notes under 01_sources/research/
 EXA_API_KEY=... palimpsest research my-book "19th century maritime lighthouse fog bells"
+
+# 4. AI auto-extraction loop: pack inert sources + schema for any LLM/agent, then audit-safely apply YAML
+palimpsest extract pack my-book --target characters --from original
+palimpsest extract apply my-book bundle.yaml --dry-run
+palimpsest extract apply my-book bundle.yaml
+
+# 5. Auditable character dialogue / scene improv sandbox + SillyTavern single-character cards
+palimpsest dialogue init my-au --characters shen-wanchao,gu-qingtong --scene "Confrontation over the ledger before fogfall"
+palimpsest dialogue pack my-au --id d001
+palimpsest export st my-au --all-characters
 ```
 
 ### 4. Collaborate with Any Coding Agent
@@ -143,8 +159,11 @@ Core code lives under [`src/palimpsest/`](./src/palimpsest/) with only one runti
 |---|---|
 | [`cli.py`](./src/palimpsest/cli.py) | Stdlib `argparse` entry point registering all built-in subcommands explicitly. |
 | [`books.py`](./src/palimpsest/books.py) & [`paths.py`](./src/palimpsest/paths.py) | Book sandbox scaffolding, discovery, and strict `book-id` path containment. |
-| [`chapters.py`](./src/palimpsest/chapters.py) & [`volumes.py`](./src/palimpsest/volumes.py) | YAML front matter parsing, chapter ID normalization, volume and versioned original (`vNNN_...`) discovery. |
-| [`canon.py`](./src/palimpsest/canon.py) | Single-source `02_canon/` reader, one-way `_index.yaml` sync, and volume-scoped `03_continuity/` loader. |
+| [`presets.py`](./src/palimpsest/presets.py) | Built-in composable presets (`original`, `fanwork`, `dialogue`) with non-destructive application and `canon_refs` wiring. |
+| [`chapters.py`](./src/palimpsest/chapters.py) & [`volumes.py`](./src/palimpsest/volumes.py) | YAML front matter parsing, chapter ID normalization (`c`/`r`/`s`/`d`), volume and versioned original (`vNNN_...`) discovery. |
+| [`canon.py`](./src/palimpsest/canon.py) | Single-source `02_canon/` reader, read-only `canon_refs` upstream resolution, `divergence.yaml` loader, one-way `_index.yaml` sync, and volume-scoped `03_continuity/`. |
+| [`dialogue.py`](./src/palimpsest/dialogue.py) | Auditable character dialogue / scene improv scaffolding (`05_manuscript/volumes/dialogue/`), listing, and dialogue context packing. |
+| [`extract.py`](./src/palimpsest/extract.py) | Deterministic AI auto-extraction pipeline: inert-fenced `extract pack` and atomic, conflict-safe `extract apply` (routes frozen-canon edits to `09_reviews/canon_change_requests.md`). |
 | [`ingest.py`](./src/palimpsest/ingest.py) | Deterministic local `.txt`/`.md` ingestion (encoding cleanup, chapter splitting, immutable raw/original guards). |
 | [`research.py`](./src/palimpsest/research.py) | Pure-stdlib Exa `/search` client, L0 inert sanitization, SHA-256 hashing, and non-destructive archival to `01_sources/research/`. |
 | [`validate.py`](./src/palimpsest/validate.py) | Structural, YAML syntax, canon index sync, volume metadata, and L0 research note validation. |

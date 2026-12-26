@@ -15,9 +15,12 @@ from palimpsest.books import create_book, iter_books, load_yaml, require_book
 from palimpsest.canon import (
     canon_counts,
     load_all_lore,
+    load_canon_refs,
     load_character_states,
     load_characters,
     load_conflicts,
+    load_divergence,
+    load_effective_characters,
     load_extras,
     load_open_threads,
     load_relationships,
@@ -28,7 +31,8 @@ from palimpsest.chapters import parse_front_matter
 from palimpsest.check import DEFAULT_THREAD_WINDOW, check_book, format_report as format_check_report
 from palimpsest.context import DEFAULT_MAX_CHARS, assemble_context
 from palimpsest.export.epub import build_epub_bytes, export_epub
-from palimpsest.export.st import build_st_payloads, export_st
+from palimpsest.export.st import build_st_character_card, build_st_payloads, export_st
+from palimpsest.presets import list_presets
 from palimpsest.quality import check_quality, format_report as format_quality_report
 from palimpsest.validate import validate_book
 from palimpsest.volumes import (
@@ -139,6 +143,15 @@ def build_handler(root: Path, *, read_only: bool = False):
                 self._send_json(200, {"read_only": read_only, "version": __version__})
                 return
 
+            # GET /api/presets
+            if path == "/api/presets":
+                presets = [
+                    {k: v for k, v in p.items() if not k.startswith("_")}
+                    for p in list_presets(root)
+                ]
+                self._send_json(200, {"presets": presets})
+                return
+
             # GET /api/books
             if path == "/api/books":
                 books = []
@@ -188,6 +201,34 @@ def build_handler(root: Path, *, read_only: bool = False):
                         return
                 headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
                 self._send(200, payload, "application/epub+zip", headers)
+                return
+
+            # GET /api/download/<book_id>/st/character/<slug> (read-only single-character roleplay card)
+            if (
+                len(parts) == 6
+                and parts[0] == "api"
+                and parts[1] == "download"
+                and parts[3] == "st"
+                and parts[4] == "character"
+            ):
+                book_id = parts[2]
+                char_slug = parts[5]
+                bpath = self._require_book_or_error(book_id)
+                if bpath is None:
+                    return
+                try:
+                    filename, card_payload = build_st_character_card(bpath, book_id, char_slug)
+                    payload_bytes = (
+                        json.dumps(card_payload, ensure_ascii=False, indent=2) + "\n"
+                    ).encode("utf-8")
+                except ValueError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                    return
+                except Exception as exc:
+                    self._send_json(500, {"error": f"st character export failed: {exc}"})
+                    return
+                headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
+                self._send(200, payload_bytes, "application/json; charset=utf-8", headers)
                 return
 
             # GET /api/download/<book_id>/st/<type> (whitelisted to lore | writer; strictly read-only)
@@ -339,16 +380,24 @@ def build_handler(root: Path, *, read_only: bool = False):
                 if len(parts) == 4 and parts[3] == "canon":
                     char_index = load_yaml(bpath / "02_canon" / "characters" / "_index.yaml")
                     characters = [strip_internal_keys(c) for c in load_characters(bpath)]
+                    upstream_characters = [
+                        {**strip_internal_keys(c), "source_book": c["_source_book"]}
+                        for c in load_effective_characters(bpath, include_refs=True)
+                        if c.get("_source_book")
+                    ]
                     extras = load_extras(bpath)
                     relationships = load_relationships(bpath)
                     lore = load_all_lore(bpath)
                     timeline = load_timeline(bpath)
+                    divergence = load_divergence(bpath)
+                    canon_refs = load_canon_refs(bpath)
 
                     self._send_json(
                         200,
                         {
                             "index": char_index,
                             "characters": characters,
+                            "upstream_characters": upstream_characters,
                             "extras": extras,
                             "relationships": relationships,
                             "locations": [strip_internal_keys(x) for x in lore["locations"]],
@@ -357,6 +406,8 @@ def build_handler(root: Path, *, read_only: bool = False):
                             "factions": [strip_internal_keys(x) for x in lore["factions"]],
                             "glossary": [strip_internal_keys(x) for x in lore["glossary"]],
                             "timeline": timeline,
+                            "divergence": divergence,
+                            "canon_refs": canon_refs,
                         },
                     )
                     return
@@ -485,13 +536,16 @@ def build_handler(root: Path, *, read_only: bool = False):
                     chapter_arg = qs.get("chapter", [None])[0] or None
                     vol_arg = qs.get("volume", [None])[0] or None
                     kind_arg = qs.get("kind", ["auto"])[0] or "auto"
-                    if kind_arg not in {"auto", "continue", "rewrite"}:
+                    if kind_arg not in {"auto", "continue", "rewrite", "dialogue"}:
                         self._send_json(400, {"error": f"invalid kind: {kind_arg}"})
                         return
                     max_chars_arg = _safe_int(qs.get("max_chars", [None])[0], DEFAULT_MAX_CHARS, lo=0, hi=500_000)
                     if max_chars_arg is None:
                         self._send_json(400, {"error": "invalid max_chars"})
                         return
+                    raw_chars = qs.get("characters", [None])[0] or ""
+                    pinned_chars = [c.strip() for c in raw_chars.split(",") if c.strip()] or None
+                    scene_arg = qs.get("scene", [None])[0] or None
                     try:
                         pack, warnings = assemble_context(
                             bpath,
@@ -500,6 +554,8 @@ def build_handler(root: Path, *, read_only: bool = False):
                             volume=vol_arg,
                             kind=kind_arg,
                             max_chars=max_chars_arg,
+                            characters=pinned_chars,
+                            scene=scene_arg,
                         )
                     except ValueError as exc:
                         self._send_json(400, {"error": str(exc)})
@@ -524,11 +580,23 @@ def build_handler(root: Path, *, read_only: bool = False):
             if path == "/api/books":
                 book_id = str(body.get("id") or "").strip()
                 title = str(body.get("title") or "").strip()
+                presets = body.get("presets")
+                extends = body.get("extends")
+                fandom = body.get("fandom")
+                au_premise = body.get("au_premise")
                 if not book_id:
                     self._send_json(400, {"error": "id is required"})
                     return
                 try:
-                    dest = create_book(root, book_id, title or book_id)
+                    dest = create_book(
+                        root,
+                        book_id,
+                        title or book_id,
+                        presets=presets if isinstance(presets, list) else ([presets] if isinstance(presets, str) and presets.strip() else None),
+                        extends=extends if isinstance(extends, list) else ([extends] if isinstance(extends, str) and extends.strip() else None),
+                        fandom=str(fandom).strip() if fandom else None,
+                        au_premise=str(au_premise).strip() if au_premise else None,
+                    )
                     self._send_json(200, {"ok": True, "id": book_id, "title": title or book_id, "path": str(dest)})
                 except Exception as exc:
                     self._send_json(400, {"error": str(exc)})

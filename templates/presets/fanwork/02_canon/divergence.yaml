@@ -1,0 +1,21 @@
+# AU 分叉账本：显式记录本同人与原作正典的分歧点，区分「有意 AU」与「无意 OOC」
+book_id: "{{BOOK_ID}}"
+fandom: "{{FANDOM}}"
+base_timeline_point: ""
+au_premise: "{{AU_PREMISE}}"
+
+# 明确改写的原作事实（写作时必须贯彻，且不视为对上游正典的破坏）
+overrides: []
+# 示例：
+#   - id: div-01
+#     target: "character/shen-wanchao"
+#     canonical: "原作中独守灯塔三年未离港"
+#     divergent: "本 AU 中在第二年秋调任海关书吏"
+#     reason: "为双线调查制造碰面前提"
+#     scope: "全书生效"
+
+# 原作中必须保留、绝不破坏的硬底线（反 OOC 护栏）
+preserved_rules: []
+
+# 本同人新增的原创角色（OC）清单；除独立建卡外，也可在此登记避免漏检
+oc_roster: []

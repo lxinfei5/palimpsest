@@ -12,9 +12,12 @@ from palimpsest.books import create_book, iter_books, require_book
 from palimpsest.canon import sync_character_index
 from palimpsest.check import register_cli as register_check
 from palimpsest.context import register_cli as register_context
+from palimpsest.dialogue import register_cli as register_dialogue
 from palimpsest.export import register_cli as register_export
+from palimpsest.extract import register_cli as register_extract
 from palimpsest.ingest import register_cli as register_ingest
 from palimpsest.paths import find_root
+from palimpsest.presets import register_cli as register_preset
 from palimpsest.quality import register_cli as register_quality
 from palimpsest.research import register_cli as register_research
 from palimpsest.validate import validate_book
@@ -29,10 +32,31 @@ def _env_read_only() -> bool:
 
 
 def cmd_new(args: argparse.Namespace) -> int:
-    dest = create_book(_root(args), args.book_id, args.title)
+    presets = list(getattr(args, "preset", None) or [])
+    extends = list(getattr(args, "extends", None) or [])
+    fandom = getattr(args, "fandom", None)
+    au_premise = getattr(args, "au_premise", None)
+    dest = create_book(
+        _root(args),
+        args.book_id,
+        args.title,
+        presets=presets or None,
+        extends=extends or None,
+        fandom=fandom,
+        au_premise=au_premise,
+    )
     print(f"created {dest}")
-    print(f"next: palimpsest ingest {args.book_id} /path/to/source.txt")
-    print(f"      then ask an agent: 解析 books/{args.book_id}，执行 parse-characters + parse-world")
+    if presets:
+        print(f"presets: {', '.join(presets)}")
+    if extends:
+        print(f"canon_refs (read-only): {', '.join(extends)}")
+    if "dialogue" in presets:
+        print(f"next: palimpsest dialogue init {args.book_id} --characters <slug1,slug2> --scene \"<场景前提>\"")
+    elif "fanwork" in presets or extends or fandom:
+        print(f"next: edit {dest / '02_canon' / 'divergence.yaml'} or run `palimpsest extract pack {args.book_id} --target divergence`")
+    else:
+        print(f"next: palimpsest ingest {args.book_id} /path/to/source.txt")
+        print(f"      then run `palimpsest extract pack {args.book_id} --target characters` or ask an agent to parse")
     return 0
 
 
@@ -125,9 +149,23 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"palimpsest {__version__}")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_new = sub.add_parser("new", help="create a book sandbox from the template")
+    p_new = sub.add_parser("new", help="create a book sandbox from the template (with optional presets)")
     p_new.add_argument("book_id", help="lowercase-digits-hyphens, e.g. harbor-bell")
     p_new.add_argument("--title", help="display title")
+    p_new.add_argument(
+        "--preset",
+        action="append",
+        default=[],
+        help="built-in preset to apply (original, fanwork, dialogue; repeatable or comma-separated)",
+    )
+    p_new.add_argument(
+        "--extends",
+        action="append",
+        default=[],
+        help="read-only upstream book-id to borrow canon from (repeatable for crossover)",
+    )
+    p_new.add_argument("--fandom", help="source fandom / work name (auto-enables fanwork preset)")
+    p_new.add_argument("--au-premise", help="one-line AU divergence premise (auto-enables fanwork preset)")
     p_new.set_defaults(func=cmd_new)
 
     p_list = sub.add_parser("list", help="list books")
@@ -152,8 +190,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_gui = sub.add_parser("gui", help="alias of `serve --open` (auto-opens browser)")
     _add_server_options(p_gui, default_open=True)
 
+    register_preset(sub)
     register_ingest(sub)
     register_research(sub)
+    register_extract(sub)
+    register_dialogue(sub)
     register_quality(sub)
     register_context(sub)
     register_export(sub)
